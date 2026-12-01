@@ -722,6 +722,10 @@ class MTCS(BaseTCS):
         This method ignores shutter vignetting so it can be used while the
         dome shutters are closed.
 
+        An ``UNKNOWN`` elevation vignetting is accepted, and logged, because
+        MTDome does not handle the light wind screen yet (DM-44014) and
+        MTDomeTrajectory cannot report the elevation alignment.
+
         Parameters
         ----------
         timeout : `float`, optional
@@ -733,9 +737,22 @@ class MTCS(BaseTCS):
         ret_val : `str`
             String indicating that the dome azimuth and elevation are in
             position.
+
+        Raises
+        ------
+        RuntimeError
+            If no new telescope-vignetting event is received within
+            ``timeout`` while the dome is not aligned with the telescope.
         """
         if timeout is None:
             timeout = self.dome_azel_in_position_timeout
+
+        # TODO (DM-44014): Remove UNKNOWN when MTDome is handling
+        # lightWindScreen.
+        accepted_elevation = {
+            MTDomeTrajectory.TelescopeVignetted.NO,
+            MTDomeTrajectory.TelescopeVignetted.UNKNOWN,
+        }
 
         self.rem.mtdometrajectory.evt_telescopeVignetted.flush()
 
@@ -749,26 +766,42 @@ class MTCS(BaseTCS):
 
         while (
             azimuth != MTDomeTrajectory.TelescopeVignetted.NO
-            or elevation != MTDomeTrajectory.TelescopeVignetted.NO
+            or elevation not in accepted_elevation
         ):
             self.log.debug(
                 "Waiting for MTDome alignment: "
                 f"{azimuth=!r} and {elevation=!r}. "
                 "Shutter vignetting is ignored."
             )
-            telescope_vignetted = (
-                await self.rem.mtdometrajectory.evt_telescopeVignetted.next(
-                    flush=False, timeout=timeout
+            try:
+                telescope_vignetted = (
+                    await self.rem.mtdometrajectory.evt_telescopeVignetted.next(
+                        flush=False, timeout=timeout
+                    )
                 )
-            )
+            except asyncio.TimeoutError as timeout_error:
+                raise RuntimeError(
+                    "MTDome did not align with the telescope: no new "
+                    f"telescope-vignetting event in {timeout}s. Last reported "
+                    f"{azimuth=!r} and {elevation=!r}. Check that dome "
+                    "following is enabled and that MTDome and MTDomeTrajectory "
+                    "are reporting telemetry."
+                ) from timeout_error
             azimuth = MTDomeTrajectory.TelescopeVignetted(telescope_vignetted.azimuth)
             elevation = MTDomeTrajectory.TelescopeVignetted(
                 telescope_vignetted.elevation
             )
 
-        self.log.info(
-            f"MTDome aligned with the telescope: {azimuth=!r} and {elevation=!r}."
-        )
+        if elevation == MTDomeTrajectory.TelescopeVignetted.UNKNOWN:
+            self.log.info(
+                f"MTDome azimuth aligned with the telescope ({azimuth=!r}), but "
+                "elevation vignetting is UNKNOWN. Accepting it because MTDome "
+                "does not handle the light wind screen yet (DM-44014)."
+            )
+        else:
+            self.log.info(
+                f"MTDome aligned with the telescope: {azimuth=!r} and {elevation=!r}."
+            )
 
         return "MTDome azimuth and elevation in position."
 
