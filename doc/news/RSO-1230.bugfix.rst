@@ -1,0 +1,1 @@
+take_fiberspectrograph_dark now checks if the laser is enabled before asking for its state in the event that the state is incorrect but the laser is not enabled.
