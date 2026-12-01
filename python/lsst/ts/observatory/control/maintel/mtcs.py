@@ -1120,7 +1120,7 @@ class MTCS(BaseTCS):
                 MTDome.MotionState.PARKING,
             }
 
-            self.log.info("Waiting for dome to reach the PARKED state.")
+            self.log.info("Waiting for dome to leave the PARKED state.")
 
             await self.wait_for_dome_state(
                 expected_states, bad_states, timeout=self.park_dome_timeout
