@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, fix the ``MTCS.unpark_dome`` log message to say the dome is waiting to leave the PARKED state.
