@@ -411,7 +411,8 @@ class MTCS(BaseTCS):
         await self.process_as_completed(self.scheduled_coro)
         self.scheduled_coro = [task for task in self.scheduled_coro if not task.done()]
         self.scheduled_coro.append(wait_for_dome_inposition_task)
-        self.log.info("Waiting for dome to be in position.")
+        if check_mtdome:
+            self.log.info("Waiting for dome to be in position.")
         await self.process_as_completed(self.scheduled_coro)
 
     async def handle_aos_close_loop(self) -> None:
