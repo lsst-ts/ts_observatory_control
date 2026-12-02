@@ -1775,9 +1775,18 @@ class MTCalsys(BaseCalsys):
     ) -> dict[str, list[str]]:
         """Take dark exposures with the enabled fiber spectrographs.
 
-        Stops the TunableLaser if it is propagating before taking the
-        dark exposures and restarts it afterwards. Also turns off all LEDs.
-        The laser restart is guaranteed via a ``finally`` block.
+        Stops the TunableLaser if it is Enabled and propagating before
+        taking the dark exposures and restarts it afterwards. Also turns
+        off all LEDs. The laser restart is guaranteed via a ``finally``
+        block.
+
+        The TunableLaser's ``detailedState`` event can be left reporting
+        ``PROPAGATING_*`` even after the CSC has been put in STANDBY, since
+        the detailed state is not required to be updated when the laser is
+        not Enabled. To avoid acting on that stale state, this method first
+        checks whether the TunableLaser is Enabled; if it is not, it is
+        treated as not propagating and no stop/restart commands are sent
+        to it.
 
         If the TunableLaser or LED projector reject the stop/restart or
         LED shutdown commands because they are not Enabled, the rejection
@@ -1797,13 +1806,24 @@ class MTCalsys(BaseCalsys):
             Dictionary with keys ``"red"`` and ``"blue"`` containing
             lists of large file object URLs from the dark exposures.
         """
-        laser_state = await self.rem.tunablelaser.evt_detailedState.aget(
-            timeout=self.long_timeout
-        )
-        laser_was_propagating = laser_state.detailedState in {
-            LaserDetailedState.PROPAGATING_CONTINUOUS_MODE,
-            LaserDetailedState.PROPAGATING_BURST_MODE,
-        }
+        laser_enabled = (
+            await self.get_state("tunablelaser", ignore_timeout=True)
+        ) == salobj.State.ENABLED
+
+        laser_was_propagating = False
+        if laser_enabled:
+            laser_state = await self.rem.tunablelaser.evt_detailedState.aget(
+                timeout=self.long_timeout
+            )
+            laser_was_propagating = laser_state.detailedState in {
+                LaserDetailedState.PROPAGATING_CONTINUOUS_MODE,
+                LaserDetailedState.PROPAGATING_BURST_MODE,
+            }
+        else:
+            self.log.info(
+                "TunableLaser is not Enabled; skipping laser propagation "
+                "check for fiber spectrograph dark."
+            )
 
         if laser_was_propagating:
             self.log.info("Stopping laser propagation for fiber spectrograph dark.")

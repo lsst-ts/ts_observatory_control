@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, only log "Waiting for dome to be in position." during slews when the dome is checked.

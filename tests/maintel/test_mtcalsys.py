@@ -25,6 +25,7 @@ import types
 import unittest.mock
 
 import numpy as np
+from lsst.ts import salobj
 from lsst.ts.observatory.control.maintel.comcam import ComCam, ComCamUsages
 from lsst.ts.observatory.control.maintel.mtcalsys import MTCalsys, MTCalsysUsages
 from lsst.ts.observatory.control.mock import RemoteGroupAsyncMock
@@ -195,9 +196,12 @@ class TestMTCalsys(RemoteGroupAsyncMock):
 
     def mock_laser_propagating_initially(self) -> None:
         """Make the tunablelaser mock behave like a real laser that starts
-        out propagating: querying its detailed state reflects whichever of
-        stopPropagateLaser/startPropagateLaser was called most recently.
+        out Enabled and propagating: querying its detailed state reflects
+        whichever of stopPropagateLaser/startPropagateLaser was called most
+        recently.
         """
+        self.summary_state["tunablelaser"].summaryState = salobj.State.ENABLED
+
         laser_state = {"detailedState": LaserDetailedState.PROPAGATING_CONTINUOUS_MODE}
 
         async def get_detailed_state(

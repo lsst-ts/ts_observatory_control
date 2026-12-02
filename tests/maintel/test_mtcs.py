@@ -124,6 +124,63 @@ class TestMTCS(MTCSAsyncMock):
         )
         assert result == "MTDome azimuth and elevation in position."
 
+    async def test_wait_for_dome_azel_inposition_accepts_unknown_elevation(
+        self,
+    ) -> None:
+        azimuth_aligned = unittest.mock.Mock(
+            azimuth=xml.enums.MTDomeTrajectory.TelescopeVignetted.NO,
+            elevation=xml.enums.MTDomeTrajectory.TelescopeVignetted.UNKNOWN,
+        )
+        telescope_vignetted = self.mtcs.rem.mtdometrajectory.evt_telescopeVignetted
+
+        with unittest.mock.patch.object(
+            telescope_vignetted,
+            "flush",
+            new=unittest.mock.Mock(),
+        ), unittest.mock.patch.object(
+            telescope_vignetted,
+            "aget",
+            new=unittest.mock.AsyncMock(return_value=azimuth_aligned),
+        ), unittest.mock.patch.object(
+            telescope_vignetted,
+            "next",
+            new=unittest.mock.AsyncMock(),
+        ) as next_telescope_vignetted:
+            with self.assertLogs(self.mtcs.log, level=logging.INFO) as logs:
+                result = await self.mtcs.wait_for_dome_azel_inposition()
+
+        next_telescope_vignetted.assert_not_awaited()
+        assert result == "MTDome azimuth and elevation in position."
+        assert any(
+            "elevation vignetting is UNKNOWN" in message for message in logs.output
+        )
+
+    async def test_wait_for_dome_azel_inposition_timeout(self) -> None:
+        not_aligned = unittest.mock.Mock(
+            azimuth=xml.enums.MTDomeTrajectory.TelescopeVignetted.PARTIALLY,
+            elevation=xml.enums.MTDomeTrajectory.TelescopeVignetted.UNKNOWN,
+        )
+        telescope_vignetted = self.mtcs.rem.mtdometrajectory.evt_telescopeVignetted
+
+        with unittest.mock.patch.object(
+            telescope_vignetted,
+            "flush",
+            new=unittest.mock.Mock(),
+        ), unittest.mock.patch.object(
+            telescope_vignetted,
+            "aget",
+            new=unittest.mock.AsyncMock(return_value=not_aligned),
+        ), unittest.mock.patch.object(
+            telescope_vignetted,
+            "next",
+            new=unittest.mock.AsyncMock(side_effect=asyncio.TimeoutError()),
+        ):
+            with pytest.raises(
+                RuntimeError,
+                match="did not align with the telescope.*PARTIALLY",
+            ):
+                await self.mtcs.wait_for_dome_azel_inposition(timeout=1.0)
+
     async def test_slew_ephem_target(self) -> None:
         await self.mtcs.enable()
         await self.mtcs.assert_all_enabled()
