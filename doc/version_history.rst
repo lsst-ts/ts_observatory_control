@@ -8,6 +8,23 @@ Version History
 
 .. towncrier release notes start
 
+v0.51.4 (2026-12-02)
+====================
+
+Bug Fixes
+---------
+
+- take_fiberspectrograph_dark now checks if the laser is enabled before asking for its state in the event that the state is incorrect but the laser is not enabled. (`RSO-1230 <https://rubinobs.atlassian.net//browse/RSO-1230>`_)
+- In ``maintel/mtcs.py``, update ``MTCS.wait_for_dome_azel_inposition`` to accept an ``UNKNOWN`` elevation vignetting, logging it, while MTDome does not handle the light wind screen, and to raise a ``RuntimeError`` reporting the last vignetting state when no new telescope-vignetting event arrives within ``timeout``. (`RSO-1232 <https://rubinobs.atlassian.net//browse/RSO-1232>`_)
+
+
+Other Changes and Additions
+---------------------------
+
+- In ``maintel/mtcs.py``, only log "Waiting for dome to be in position." during slews when the dome is checked. (`RSO-1232 <https://rubinobs.atlassian.net//browse/RSO-1232>`_)
+- In ``maintel/mtcs.py``, fix the ``MTCS.unpark_dome`` log message to say the dome is waiting to leave the PARKED state. (`RSO-1232 <https://rubinobs.atlassian.net//browse/RSO-1232>`_)
+
+
 v0.51.3 (2026-11-17)
 ====================
 
