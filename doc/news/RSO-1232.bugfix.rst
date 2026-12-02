@@ -1,1 +1,0 @@
-In ``maintel/mtcs.py``, update ``MTCS.wait_for_dome_azel_inposition`` to accept an ``UNKNOWN`` elevation vignetting, logging it, while MTDome does not handle the light wind screen, and to raise a ``RuntimeError`` reporting the last vignetting state when no new telescope-vignetting event arrives within ``timeout``.
