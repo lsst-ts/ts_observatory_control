@@ -161,6 +161,18 @@ class ATCS(BaseTCS):
         self.dome_park_az = 285.0
         self.dome_flat_az = 3.0
         self.dome_vent_open_shutter_time = 30.0
+        # Wind speed (m/s) at or above which the dome opening is pointed away
+        # from the wind while the shutter is moving.
+        self.dome_shutter_wind_avoidance_threshold = 10.0
+        # When pointing away from the wind in prepare_for_onsky and
+        # prepare_for_vent, the dome stays within this angle (deg) of the
+        # position those methods set (which already avoids the sun).
+        self.dome_shutter_wind_max_offset = 60.0
+        # Optional coroutine function, e.g. a script's ``checkpoint``, awaited
+        # with a message before the dome slews to avoid the wind and back.
+        self.wind_checkpoint: typing.Callable[[str], typing.Awaitable[None]] | None = (
+            None
+        )
 
         self.dome_slew_tolerance = Angle(5.1 * u.deg)
 
@@ -410,7 +422,12 @@ class ATCS(BaseTCS):
 
             await monitor_position_task
 
-    async def prepare_for_flatfield(self, check: typing.Any = None) -> None:
+    async def prepare_for_flatfield(
+        self,
+        check: typing.Any = None,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
+    ) -> None:
         """A high level method to position the telescope and dome for flat
         field operations.
 
@@ -426,6 +443,10 @@ class ATCS(BaseTCS):
         ----------
         check : `types.SimpleNamespace` or `None`
             Override `self.check` for defining which resources are used.
+        wind_speed : `float`, optional
+            Wind speed (m/s). See `open_dome_shutter`.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
         """
 
         await self.assert_all_enabled(
@@ -440,7 +461,7 @@ class ATCS(BaseTCS):
         await self.disable_dome_following(check_ops)
 
         await self.home_dome()
-        await self.close_dome()
+        await self.close_dome(wind_speed=wind_speed, wind_direction=wind_direction)
 
         await self.disable_ataos_corrections()
         await self.open_m1_cover()
@@ -538,13 +559,22 @@ class ATCS(BaseTCS):
                 "Failed to stop dome motion. Command timed out in all {self._dome_slew_max_iter} attempts."
             )
 
-    async def prepare_for_vent(self, partially_open_dome: bool = False) -> None:
+    async def prepare_for_vent(
+        self,
+        partially_open_dome: bool = False,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
+    ) -> None:
         """Prepare Auxiliary Telescope for venting.
 
         Parameters
         ----------
         partially_open_dome: `bool`
             Partially open the dome after positioning the telescope and dome?
+        wind_speed : `float`, optional
+            Wind speed (m/s). See `open_dome_shutter`.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
         """
 
         await self.assert_all_enabled(
@@ -559,7 +589,11 @@ class ATCS(BaseTCS):
 
         await self.close_m1_cover()
 
-        await self.close_dome()
+        await self.close_dome(
+            wind_speed=wind_speed,
+            wind_direction=wind_direction,
+            max_az_offset=self.dome_shutter_wind_max_offset,
+        )
 
         await self.enable_ataos_corrections()
 
@@ -581,7 +615,13 @@ class ATCS(BaseTCS):
         await self.slew_dome_to(dome_vent_azimuth)
 
         if partially_open_dome:
-            open_dome_tasks = asyncio.create_task(self.open_dome_shutter())
+            open_dome_tasks = asyncio.create_task(
+                self.open_dome_shutter(
+                    wind_speed=wind_speed,
+                    wind_direction=wind_direction,
+                    max_az_offset=self.dome_shutter_wind_max_offset,
+                )
+            )
 
             self.log.info(
                 f"Waiting {self.dome_vent_open_shutter_time}s for the dome to open."
@@ -595,10 +635,17 @@ class ATCS(BaseTCS):
         else:
             self.log.info("Fully opening the dome to vent.")
 
-            await self.open_dome_shutter()
+            await self.open_dome_shutter(
+                wind_speed=wind_speed,
+                wind_direction=wind_direction,
+                max_az_offset=self.dome_shutter_wind_max_offset,
+            )
 
     async def prepare_for_onsky(
-        self, overrides: typing.Optional[typing.Dict[str, str]] = None
+        self,
+        overrides: typing.Optional[typing.Dict[str, str]] = None,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
     ) -> None:
         """Prepare Auxiliary Telescope for on-sky operations.
 
@@ -611,6 +658,10 @@ class ATCS(BaseTCS):
         overrides: `dict`
             Dictionary with overrides to apply.  If `None` use the recommended
             overrides.
+        wind_speed : `float`, optional
+            Wind speed (m/s). See `open_dome_shutter`.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
         """
 
         await self.assert_all_enabled(
@@ -650,7 +701,11 @@ class ATCS(BaseTCS):
 
             self.log.info("Opening dome.")
 
-            await self.open_dome_shutter()
+            await self.open_dome_shutter(
+                wind_speed=wind_speed,
+                wind_direction=wind_direction,
+                max_az_offset=self.dome_shutter_wind_max_offset,
+            )
 
         if self.check.atpneumatics:
             self.log.info("Open telescope cover.")
@@ -743,13 +798,24 @@ class ATCS(BaseTCS):
             if not ignore_fail:
                 raise e
 
-    async def shutdown(self) -> None:
+    async def shutdown(
+        self,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
+    ) -> None:
         """Shutdown ATTCS components.
 
         This method will perform the end of the night procedure for the
         ATTCS component. It will close the telescope cover, close the dome,
         move the telescope and dome to the park position and disable all
         components.
+
+        Parameters
+        ----------
+        wind_speed : `float`, optional
+            Wind speed (m/s). See `open_dome_shutter`.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
         """
         # Create a copy of check to restore at the end.
         check = copy.copy(self.check)
@@ -780,7 +846,9 @@ class ATCS(BaseTCS):
             self.log.info("Close dome.")
 
             try:
-                await self.close_dome()
+                await self.close_dome(
+                    wind_speed=wind_speed, wind_direction=wind_direction
+                )
             except Exception as e:
                 self.log.error(
                     "Failed to close the dome. Cannot continue with shutdown operation. "
@@ -823,57 +891,124 @@ class ATCS(BaseTCS):
 
         await self.standby()
 
-    async def open_dome_shutter(self) -> None:
-        """Task to open dome shutter and return when it is done."""
+    async def _wind_checkpoint(self, message: str) -> None:
+        """Log ``message`` and send it to ``self.wind_checkpoint``, if set."""
+        self.log.info(message)
+        if self.wind_checkpoint is not None:
+            try:
+                await self.wind_checkpoint(message)
+            except Exception:
+                self.log.exception("Wind checkpoint failed. Continuing.")
 
-        shutter_pos = await self.rem.atdome.evt_mainDoorState.aget(
-            timeout=self.fast_timeout
-        )
+    async def open_dome_shutter(
+        self,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
+        max_az_offset: float | None = None,
+    ) -> None:
+        """Open dome shutter and return when it is done.
 
-        if shutter_pos.state in {
-            ATDome.ShutterDoorState.CLOSED,
-            ATDome.ShutterDoorState.PARTIALLYOPENED,
-        }:
-            self.log.debug("Opening dome shutter...")
-
-            self.rem.atdome.evt_mainDoorState.flush()
-
-            # FIXME: DM-28723: Remove workaround in ATCS class for opening/
-            # closing the dome.
-            # Work around for a problem with moveShutterMainDoor in ATDome
-            # v1.3.3. The CSC is not able to determine reliably when the slit
-            # is opened or closed. See DM-28512.
-
-            open_shutter_task = asyncio.create_task(
-                self.rem.atdome.cmd_moveShutterMainDoor.set_start(
-                    open=True, timeout=self.open_dome_shutter_time
+        Parameters
+        ----------
+        wind_speed : `float`, optional
+            Wind speed (m/s). If at or above
+            ``self.dome_shutter_wind_avoidance_threshold`` and
+            ``wind_direction`` is given, the dome opening is pointed 180
+            degrees away from the wind while the shutter moves, then returned
+            to its original azimuth.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
+        max_az_offset : `float`, optional
+            Maximum angle (deg) the dome may move from its current azimuth
+            to point away from the wind.
+        """
+        original_az = None
+        if (
+            wind_speed is not None
+            and wind_direction is not None
+            and wind_speed >= self.dome_shutter_wind_avoidance_threshold
+        ):
+            try:
+                dome_pos = await self.rem.atdome.tel_position.next(
+                    flush=True, timeout=self.fast_timeout
                 )
-            )
-
-            self.rem.atdome.evt_summaryState.flush()
-            task_list = [
-                asyncio.create_task(self.check_component_state("atdome")),
-                asyncio.create_task(
-                    self._wait_for_shutter_door_state(
-                        state=ATDome.ShutterDoorState.OPENED,
-                        cmd_task=open_shutter_task,
-                        timeout=self.open_dome_shutter_time,
+                original_az = dome_pos.azimuthPosition
+                target_az = (wind_direction + 180.0) % 360.0
+                if max_az_offset is not None:
+                    az_offset = (
+                        Angle(target_az - original_az, unit=u.deg).wrap_at("180d").deg
                     )
-                ),
-            ]
+                    target_az = (
+                        original_az + np.clip(az_offset, -max_az_offset, max_az_offset)
+                    ) % 360.0
+                await self._wind_checkpoint(
+                    f"Wind {wind_speed:.1f} m/s from {wind_direction:.0f} deg. "
+                    f"Slewing dome from {original_az:.1f} to {target_az:.1f} deg "
+                    "before moving the shutter."
+                )
+                await self.slew_dome_to(target_az)
+            except Exception:
+                self.log.exception(
+                    "Failed to point dome away from the wind. "
+                    "Continuing with the shutter operation."
+                )
+                original_az = None
 
-            await self.process_as_completed(task_list)
-
-        elif shutter_pos.state == ATDome.ShutterDoorState.OPENED:
-            self.log.info("ATDome Shutter Door is already opened. Ignoring.")
-        else:
-            raise RuntimeError(
-                f"Shutter Door state is "
-                f"{ATDome.ShutterDoorState(shutter_pos.state)!r}. "
-                f"expected either {ATDome.ShutterDoorState.CLOSED!r}, "
-                f"{ATDome.ShutterDoorState.PARTIALLYOPENED!r} or "
-                f"{ATDome.ShutterDoorState.OPENED!r}"
+        try:
+            shutter_pos = await self.rem.atdome.evt_mainDoorState.aget(
+                timeout=self.fast_timeout
             )
+
+            if shutter_pos.state in {
+                ATDome.ShutterDoorState.CLOSED,
+                ATDome.ShutterDoorState.PARTIALLYOPENED,
+            }:
+                self.log.debug("Opening dome shutter...")
+
+                self.rem.atdome.evt_mainDoorState.flush()
+
+                # FIXME: DM-28723: Remove workaround in ATCS class for opening/
+                # closing the dome.
+                # Work around for a problem with moveShutterMainDoor in ATDome
+                # v1.3.3. The CSC is not able to determine reliably when the
+                # slit is opened or closed. See DM-28512.
+
+                open_shutter_task = asyncio.create_task(
+                    self.rem.atdome.cmd_moveShutterMainDoor.set_start(
+                        open=True, timeout=self.open_dome_shutter_time
+                    )
+                )
+
+                self.rem.atdome.evt_summaryState.flush()
+                task_list = [
+                    asyncio.create_task(self.check_component_state("atdome")),
+                    asyncio.create_task(
+                        self._wait_for_shutter_door_state(
+                            state=ATDome.ShutterDoorState.OPENED,
+                            cmd_task=open_shutter_task,
+                            timeout=self.open_dome_shutter_time,
+                        )
+                    ),
+                ]
+
+                await self.process_as_completed(task_list)
+
+            elif shutter_pos.state == ATDome.ShutterDoorState.OPENED:
+                self.log.info("ATDome Shutter Door is already opened. Ignoring.")
+            else:
+                raise RuntimeError(
+                    f"Shutter Door state is "
+                    f"{ATDome.ShutterDoorState(shutter_pos.state)!r}. "
+                    f"expected either {ATDome.ShutterDoorState.CLOSED!r}, "
+                    f"{ATDome.ShutterDoorState.PARTIALLYOPENED!r} or "
+                    f"{ATDome.ShutterDoorState.OPENED!r}"
+                )
+        finally:
+            if original_az is not None:
+                await self._wind_checkpoint(
+                    f"Shutter done. Slewing dome back to {original_az:.1f} deg."
+                )
+                await self.slew_dome_to(original_az)
 
     async def home_dome(self, force: bool = False) -> None:
         """Task to execute dome home command and wait for it to complete.
@@ -950,7 +1085,13 @@ class ATCS(BaseTCS):
         else:
             self.log.info("Dome azimuth homed successfully.")
 
-    async def close_dome(self, force: bool = True) -> None:
+    async def close_dome(
+        self,
+        force: bool = True,
+        wind_speed: float | None = None,
+        wind_direction: float | None = None,
+        max_az_offset: float | None = None,
+    ) -> None:
         """Task to close ATDome.
 
         Parameters
@@ -958,55 +1099,104 @@ class ATCS(BaseTCS):
         force : `bool`
             Close the dome shutter even if the method is unable to determine
             the state of m1 cover and/or the mirror is open.
+        wind_speed : `float`, optional
+            Wind speed (m/s). If at or above
+            ``self.dome_shutter_wind_avoidance_threshold`` and
+            ``wind_direction`` is given, the dome opening is pointed 180
+            degrees away from the wind while the shutter moves, then returned
+            to its original azimuth.
+        wind_direction : `float`, optional
+            Direction the wind is coming from (deg).
+        max_az_offset : `float`, optional
+            Maximum angle (deg) the dome may move from its current azimuth
+            to point away from the wind.
         """
+        original_az = None
+        if (
+            wind_speed is not None
+            and wind_direction is not None
+            and wind_speed >= self.dome_shutter_wind_avoidance_threshold
+        ):
+            try:
+                dome_pos = await self.rem.atdome.tel_position.next(
+                    flush=True, timeout=self.fast_timeout
+                )
+                original_az = dome_pos.azimuthPosition
+                target_az = (wind_direction + 180.0) % 360.0
+                if max_az_offset is not None:
+                    az_offset = (
+                        Angle(target_az - original_az, unit=u.deg).wrap_at("180d").deg
+                    )
+                    target_az = (
+                        original_az + np.clip(az_offset, -max_az_offset, max_az_offset)
+                    ) % 360.0
+                await self._wind_checkpoint(
+                    f"Wind {wind_speed:.1f} m/s from {wind_direction:.0f} deg. "
+                    f"Slewing dome from {original_az:.1f} to {target_az:.1f} deg "
+                    "before moving the shutter."
+                )
+                await self.slew_dome_to(target_az)
+            except Exception:
+                self.log.exception(
+                    "Failed to point dome away from the wind. "
+                    "Continuing with the shutter operation."
+                )
+                original_az = None
 
-        # Before closing the dome, need to make sure mirror is closed.
         try:
-            cover_state = await self.rem.atpneumatics.evt_m1CoverState.aget(
+            # Before closing the dome, need to make sure mirror is closed.
+            try:
+                cover_state = await self.rem.atpneumatics.evt_m1CoverState.aget(
+                    timeout=self.fast_timeout
+                )
+            except asyncio.TimeoutError:
+                if not force:
+                    raise RuntimeError(
+                        "Can not determine m1 cover state. It is not safe to close "
+                        "the dome shutter with the mirror cover opened. If you want "
+                        "to force this operation, run close_dome(force=True)."
+                    )
+                else:
+                    self.log.warning(
+                        "Forcing to close the dome shutter without information on m1 cover state."
+                    )
+
+            if cover_state.state != ATPneumatics.MirrorCoverState.CLOSED and not force:
+                raise RuntimeError(
+                    "M1 cover state open. Close the mirror before closing the dome shutter."
+                )
+            elif force:
+                self.log.warning(
+                    f"Current M1 cover state is {ATPneumatics.MirrorCoverState(cover_state.state)!r}. "
+                    "Force-closing the dome shutter anyway."
+                )
+
+            shutter_pos = await self.rem.atdome.evt_mainDoorState.aget(
                 timeout=self.fast_timeout
             )
-        except asyncio.TimeoutError:
-            if not force:
-                raise RuntimeError(
-                    "Can not determine m1 cover state. It is not safe to close "
-                    "the dome shutter with the mirror cover opened. If you want "
-                    "to force this operation, run close_dome(force=True)."
+
+            if shutter_pos.state == ATDome.ShutterDoorState.OPENED or force:
+                self.log.debug("Closing dome shutter...")
+
+                await self.rem.atdome.cmd_closeShutter.set_start(
+                    timeout=self.open_dome_shutter_time
                 )
+
+            elif shutter_pos.state == ATDome.ShutterDoorState.CLOSED:
+                self.log.info("ATDome Shutter Door is already closed. Ignoring.")
             else:
-                self.log.warning(
-                    "Forcing to close the dome shutter without information on m1 cover state."
+                raise RuntimeError(
+                    f"Shutter Door state is "
+                    f"{ATDome.ShutterDoorState(shutter_pos.state)}. "
+                    f"expected either {ATDome.ShutterDoorState.OPENED} or "
+                    f"{ATDome.ShutterDoorState.CLOSED}"
                 )
-
-        if cover_state.state != ATPneumatics.MirrorCoverState.CLOSED and not force:
-            raise RuntimeError(
-                "M1 cover state open. Close the mirror before closing the dome shutter."
-            )
-        elif force:
-            self.log.warning(
-                f"Current M1 cover state is {ATPneumatics.MirrorCoverState(cover_state.state)!r}. "
-                "Force-closing the dome shutter anyway."
-            )
-
-        shutter_pos = await self.rem.atdome.evt_mainDoorState.aget(
-            timeout=self.fast_timeout
-        )
-
-        if shutter_pos.state == ATDome.ShutterDoorState.OPENED or force:
-            self.log.debug("Closing dome shutter...")
-
-            await self.rem.atdome.cmd_closeShutter.set_start(
-                timeout=self.open_dome_shutter_time
-            )
-
-        elif shutter_pos.state == ATDome.ShutterDoorState.CLOSED:
-            self.log.info("ATDome Shutter Door is already closed. Ignoring.")
-        else:
-            raise RuntimeError(
-                f"Shutter Door state is "
-                f"{ATDome.ShutterDoorState(shutter_pos.state)}. "
-                f"expected either {ATDome.ShutterDoorState.OPENED} or "
-                f"{ATDome.ShutterDoorState.CLOSED}"
-            )
+        finally:
+            if original_az is not None:
+                await self._wind_checkpoint(
+                    f"Shutter done. Slewing dome back to {original_az:.1f} deg."
+                )
+                await self.slew_dome_to(original_az)
 
     async def open_dropout_door(self) -> None:
         """Open ATdome dropout door."""

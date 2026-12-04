@@ -23,6 +23,7 @@ import asyncio
 import copy
 import logging
 import pathlib
+import types
 import typing
 import unittest
 import unittest.mock
@@ -500,6 +501,44 @@ class TestATTCS(ATCSAsyncMock):
 
         with pytest.raises(RuntimeError):
             await self.atcs.close_dome(force=False)
+
+    async def test_close_dome_points_away_from_wind(self) -> None:
+        self._atdome_evt_main_door_state.state = ATDome.ShutterDoorState.OPENED
+
+        # The ATCS instance is shared between tests, so patch, don't assign.
+        with unittest.mock.patch.object(
+            self.atcs, "slew_dome_to", unittest.mock.AsyncMock()
+        ) as slew_dome_to, unittest.mock.patch.object(
+            self.atcs.rem.atdome.tel_position,
+            "next",
+            unittest.mock.AsyncMock(
+                return_value=types.SimpleNamespace(azimuthPosition=285.0)
+            ),
+        ):
+            # Low wind: dome does not move.
+            await self.atcs.close_dome(wind_speed=5.0, wind_direction=270.0)
+            slew_dome_to.assert_not_awaited()
+
+            # High wind: 270 + 180 wraps around 360, then the dome is
+            # restored, with a checkpoint before each slew.
+            self.atcs.wind_checkpoint = unittest.mock.AsyncMock()
+            await self.atcs.close_dome(wind_speed=15.0, wind_direction=270.0)
+            assert slew_dome_to.await_args_list == [
+                unittest.mock.call(90.0),
+                unittest.mock.call(285.0),
+            ]
+            assert self.atcs.wind_checkpoint.await_count == 2
+            self.atcs.wind_checkpoint = None
+
+            # With a limit, the dome moves at most 60 deg from where it is.
+            slew_dome_to.reset_mock()
+            await self.atcs.close_dome(
+                wind_speed=15.0, wind_direction=270.0, max_az_offset=60.0
+            )
+            assert slew_dome_to.await_args_list == [
+                unittest.mock.call(345.0),
+                unittest.mock.call(285.0),
+            ]
 
     async def test_assert_ataos_corrections_enabled_when_on(self) -> None:
         self._ataos_evt_correction_enabled.m1 = True
