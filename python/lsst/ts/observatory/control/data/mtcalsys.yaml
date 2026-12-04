@@ -30,7 +30,7 @@ laser_cbp:
   nburst: 3
   optical_configuration: F1 SCU
   electrometer_mode: 'CHARGE'
-  electrometer_integration_time: 1
+  electrometer_integration_time: 0.1
   electrometer_range: 0.0000002
   wavelength: 700.0
   wavelength_width: 800
@@ -963,7 +963,6 @@ laser_functional:
   laser_mode: 1
   use_camera: False
   optical_configuration: F2 SCU
-  electrometer_integration_time: 1
   wavelength: 700.0
   wavelength_width: 800
   wavelength_resolution: 100.
