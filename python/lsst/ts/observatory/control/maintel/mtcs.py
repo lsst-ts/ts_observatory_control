@@ -359,11 +359,27 @@ class MTCS(BaseTCS):
                         asyncio.create_task(self.check_component_state(comp))
                     )
 
-            await self.handle_aos_close_loop()
             await slew_cmd.start(timeout=slew_timeout)
             self._dome_az_in_position.clear()
             if offset_cmd is not None:
                 await offset_cmd.start(timeout=self.fast_timeout)
+
+            # Handle the AOS closed loop concurrently with the slew. If a
+            # correction is ready (or being processed) it is applied while
+            # the telescope is moving. Each future below is resolved with the
+            # time (time.monotonic) the component got in position. They are
+            # used to avoid starting a correction once the mount is in
+            # position and to re-check only the components that were already
+            # in position when a correction was applied.
+            loop = asyncio.get_running_loop()
+            in_position: dict[str, asyncio.Future[float]] = {
+                component: loop.create_future()
+                for component in ("mtmount", "mthexapod_1", "mthexapod_2")
+                if getattr(_check, component)
+            }
+            handle_aos_close_loop_task = asyncio.create_task(
+                self.handle_aos_close_loop(wait=True, in_position=in_position)
+            )
 
             self.log.debug("Scheduling check coroutines")
 
@@ -372,7 +388,9 @@ class MTCS(BaseTCS):
                 self.scheduled_coro.append(
                     asyncio.create_task(
                         self.wait_for_mtmount_inposition(
-                            timeout=slew_timeout, wait_settle=wait_settle
+                            timeout=slew_timeout,
+                            wait_settle=wait_settle,
+                            in_position=in_position.get("mtmount"),
                         )
                     )
                 )
@@ -382,10 +400,12 @@ class MTCS(BaseTCS):
             _check.mtmount = False
             check_tcs_no_dome_no_mount_task = asyncio.create_task(
                 self.wait_for_inposition(
-                    timeout=slew_timeout, wait_settle=wait_settle, check=_check
+                    timeout=slew_timeout,
+                    wait_settle=wait_settle,
+                    check=_check,
+                    in_position=in_position,
                 )
             )
-
             self.scheduled_coro.append(asyncio.create_task(self.monitor_position()))
 
             for task in asyncio.as_completed(self.scheduled_coro):
@@ -394,6 +414,9 @@ class MTCS(BaseTCS):
                 except BaseException as e:
                     await self.cancel_not_done(self.scheduled_coro)
                     check_tcs_no_dome_no_mount_task.cancel()
+                    handle_aos_close_loop_task.cancel()
+                    for future in in_position.values():
+                        future.cancel()
                     raise e
                 else:
                     self.log.info("Mount in position.")
@@ -412,6 +435,29 @@ class MTCS(BaseTCS):
                 if check_mtdome
                 else utils.make_done_future()
             )
+
+            # Before exiting the m1m3 booster valve, check status of the AOS
+            # correction. Acquiring the lock guarantees we don't cancel the
+            # task while it is applying a correction (or re-checking the mount
+            # in position after one). If it is still waiting for the MTAOS to
+            # finish processing, give up; the correction is left for later.
+            async with self._aos_corrections_lock:
+                if not handle_aos_close_loop_task.done():
+                    self.log.info(
+                        "AOS correction not ready by the time the mount got in "
+                        "position; skipping."
+                    )
+                    handle_aos_close_loop_task.cancel()
+            await asyncio.wait([handle_aos_close_loop_task])
+            if (
+                not handle_aos_close_loop_task.cancelled()
+                and handle_aos_close_loop_task.exception() is not None
+            ):
+                self.log.error(
+                    "Failed to handle AOS closed loop during slew; continuing.",
+                    exc_info=handle_aos_close_loop_task.exception(),
+                )
+
         self.log.info("Waiting for remaining TCS components to be in position.")
         await self.process_as_completed(self.scheduled_coro)
         self.scheduled_coro = [task for task in self.scheduled_coro if not task.done()]
