@@ -26,6 +26,8 @@ import contextlib
 import copy
 import enum
 import logging
+import time
+import types
 import typing
 
 import astropy.units as u
@@ -248,6 +250,9 @@ class MTCS(BaseTCS):
         self._dome_el_in_position = asyncio.Event()
         self._dome_el_in_position.clear()
 
+        # Lock to synchronize AOS corrections being applied.
+        self._aos_corrections_lock = asyncio.Lock()
+
     async def enable_ccw_following(self) -> None:
         """Enable camera cable wrap following the rotator."""
 
@@ -415,25 +420,149 @@ class MTCS(BaseTCS):
             self.log.info("Waiting for dome to be in position.")
         await self.process_as_completed(self.scheduled_coro)
 
-    async def handle_aos_close_loop(self) -> None:
+    async def handle_aos_close_loop(
+        self,
+        wait: bool = False,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
+        timeout: float | None = None,
+    ) -> bool:
         """Handle MTAOS close loop.
 
         This method checks if MTAOS corrections are ready to be applied
         and instruct the MTAOS to apply them.
 
         It is a no-op if MTAOS is idle.
+
+        The correction is only issued if the mount is tracking, otherwise the
+        hexapods do not handle it correctly. The mount is considered to be
+        tracking if it publishes a new target event with a finite elevation.
+        If not, the correction is skipped.
+
+        Parameters
+        ----------
+        wait : `bool`, optional
+            If the MTAOS is waiting for an image or processing a correction,
+            wait for the correction to be ready and apply it? Default: False.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Used when this method runs concurrently with a slew. Maps the
+            components the slew is waiting for (``mtmount``, ``mthexapod_1``
+            and/or ``mthexapod_2``) to futures resolved with the time
+            (`time.monotonic`) each one reported in position.
+
+            - If the ``mtmount`` future is done before the correction is
+              issued, the correction is skipped and left for a later call,
+              since applying it would introduce a pointing offset after the
+              mount is in position.
+            - After the correction, wait again for every component whose
+              future was resolved before the correction completed. The
+              correction moves the hexapods and (through the pointing
+              correction) the mount, and both acknowledge the commands before
+              the motion completes, so an in position reported before then
+              may be stale. Components not yet in position are left to the
+              slew's own wait.
+        timeout : `float` or `None`, optional
+            How long to wait for each MTAOS closed loop state transition when
+            ``wait=True`` (in seconds). Default: ``self.long_timeout``.
+
+        Returns
+        -------
+        `bool`
+            `True` if a correction was issued, `False` otherwise.
         """
+        self.rem.mtaos.evt_closedLoopState.flush()
         closed_loop_state = await self.rem.mtaos.evt_closedLoopState.aget(
             timeout=self.fast_timeout
         )
+        state = MTAOS.ClosedLoopState(closed_loop_state.state)
 
-        if closed_loop_state.state == MTAOS.ClosedLoopState.WAITING_APPLY:
+        wait_initial_states = {
+            MTAOS.ClosedLoopState.PROCESSING,
+            MTAOS.ClosedLoopState.WAITING_IMAGE,
+        }
+
+        if wait and state in wait_initial_states:
+            self.log.info(
+                f"Closed loop state is {state!r} and {wait=}; waiting for correction."
+            )
+            _timeout = self.long_timeout if timeout is None else timeout
+            try:
+                while state in wait_initial_states:
+                    closed_loop_state = await self.rem.mtaos.evt_closedLoopState.next(
+                        flush=False, timeout=_timeout
+                    )
+                    state = MTAOS.ClosedLoopState(closed_loop_state.state)
+            except asyncio.TimeoutError:
+                self.log.warning(
+                    f"No closed loop state transition after {_timeout}s while "
+                    f"{state=!r}; continuing."
+                )
+                return False
+
+        if state != MTAOS.ClosedLoopState.WAITING_APPLY:
+            self.log.info(f"Closed loop state is {state!r}; nothing to do.")
+            return False
+
+        _in_position = dict() if in_position is None else in_position
+
+        # Hold the lock while deciding, issuing the correction and, if needed,
+        # re-checking components in position, so a concurrent slew can wait
+        # for the whole operation to finish before moving on.
+        async with self._aos_corrections_lock:
+            # Need to make sure mount is actually tracking,
+            # otherwise the correction is not handled correctly by
+            # the hexapods.
+            try:
+                mtmount_target = await self.rem.mtmount.evt_target.next(
+                    flush=True, timeout=self.fast_timeout
+                )
+                if not np.isfinite(mtmount_target.elevation):
+                    self.log.info(
+                        "MTMount target elevation is not a finite number. "
+                        "Likely not tracking; skipping to avoid wrong hexapod behavior."
+                    )
+                    return False
+            except asyncio.TimeoutError:
+                self.log.info(
+                    "No new target event from the mount. "
+                    "Likely not tracking; skipping to avoid wrong hexapod behavior."
+                )
+                return False
+            mount_in_position = _in_position.get("mtmount")
+            if mount_in_position is not None and mount_in_position.done():
+                self.log.info(
+                    "Closed loop state is WAITING_APPLY but mount is already in "
+                    "position; skipping correction to avoid a pointing offset."
+                )
+                return False
+
             self.log.info("Closed loop state is WAITING_APPLY; issuing correction.")
             await self.rem.mtaos.cmd_issueCorrection.start(timeout=self.long_timeout)
-        else:
-            self.log.info(
-                f"Closed loop state is {MTAOS.ClosedLoopState(closed_loop_state.state)!r}; nothing to do."
-            )
+            correction_done_time = time.monotonic()
+
+            recheck_components = [
+                component
+                for component, future in _in_position.items()
+                if future.done()
+                and not future.cancelled()
+                and future.result() < correction_done_time
+            ]
+            if recheck_components:
+                self.log.info(
+                    f"{', '.join(recheck_components)} reported in position before "
+                    "the AOS correction completed; waiting for in position again."
+                )
+                recheck = types.SimpleNamespace(
+                    mtmount="mtmount" in recheck_components,
+                    mtdome=False,
+                    mtrotator=False,
+                    mthexapod_1="mthexapod_1" in recheck_components,
+                    mthexapod_2="mthexapod_2" in recheck_components,
+                )
+                await self.wait_for_inposition(
+                    timeout=self.long_timeout, wait_settle=False, check=recheck
+                )
+
+        return True
 
     async def wait_for_inposition(
         self,
