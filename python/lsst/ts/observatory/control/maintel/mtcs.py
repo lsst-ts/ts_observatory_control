@@ -26,6 +26,7 @@ import contextlib
 import copy
 import enum
 import logging
+import time
 import typing
 
 import astropy.units as u
@@ -230,6 +231,9 @@ class MTCS(BaseTCS):
         # AOS enable / disable closed loop timeout, in seconds.
         self.aos_closed_loop_timeout = 100.0
 
+        # Lock to synchronize AOS corrections being applied.
+        self._aos_corrections_lock = asyncio.Lock()
+
         try:
             self._create_asyncio_events()
         except RuntimeError:
@@ -415,25 +419,99 @@ class MTCS(BaseTCS):
             self.log.info("Waiting for dome to be in position.")
         await self.process_as_completed(self.scheduled_coro)
 
-    async def handle_aos_close_loop(self) -> None:
+    async def handle_aos_close_loop(
+        self,
+        wait: bool = False,
+        mount_in_position: asyncio.Future[float] | None = None,
+        timeout: float | None = None,
+    ) -> bool:
         """Handle MTAOS close loop.
 
         This method checks if MTAOS corrections are ready to be applied
         and instruct the MTAOS to apply them.
 
         It is a no-op if MTAOS is idle.
+
+        Parameters
+        ----------
+        wait : `bool`, optional
+            If the MTAOS is processing a correction, wait for it to be ready
+            and apply it? Default: False.
+        mount_in_position : `asyncio.Future` [`float`] or `None`, optional
+            Future resolved with the time (`time.monotonic`) the mount reached
+            the commanded position. Used when this method runs concurrently
+            with a slew. If the future is done before the correction is
+            issued, the correction is skipped and left for a later call, since
+            applying it would introduce a pointing offset after the mount is
+            in position. If the correction completes after the mount reached
+            position, wait for the mount to be in position again.
+        timeout : `float` or `None`, optional
+            How long to wait for the MTAOS to finish processing when
+            ``wait=True`` (in seconds). Default: ``self.long_timeout``.
+
+        Returns
+        -------
+        `bool`
+            `True` if a correction was issued, `False` otherwise.
         """
+        self.rem.mtaos.evt_closedLoopState.flush()
         closed_loop_state = await self.rem.mtaos.evt_closedLoopState.aget(
             timeout=self.fast_timeout
         )
+        state = MTAOS.ClosedLoopState(closed_loop_state.state)
 
-        if closed_loop_state.state == MTAOS.ClosedLoopState.WAITING_APPLY:
+        if wait and state == MTAOS.ClosedLoopState.PROCESSING:
+            self.log.info(
+                f"Closed loop state is {state!r} and {wait=}; waiting for correction."
+            )
+            _timeout = self.long_timeout if timeout is None else timeout
+            try:
+                while state == MTAOS.ClosedLoopState.PROCESSING:
+                    closed_loop_state = await self.rem.mtaos.evt_closedLoopState.next(
+                        flush=False, timeout=_timeout
+                    )
+                    state = MTAOS.ClosedLoopState(closed_loop_state.state)
+            except asyncio.TimeoutError:
+                self.log.warning(
+                    f"No closed loop state transition after {_timeout}s while "
+                    f"{MTAOS.ClosedLoopState.PROCESSING!r}; continuing."
+                )
+                return False
+
+        if state != MTAOS.ClosedLoopState.WAITING_APPLY:
+            self.log.info(f"Closed loop state is {state!r}; nothing to do.")
+            return False
+
+        # Hold the lock while deciding, issuing the correction and, if needed,
+        # re-checking the mount, so a concurrent slew can wait for the whole
+        # operation to finish before moving on.
+        async with self._aos_corrections_lock:
+            if mount_in_position is not None and mount_in_position.done():
+                self.log.info(
+                    "Closed loop state is WAITING_APPLY but mount is already in "
+                    "position; skipping correction to avoid a pointing offset."
+                )
+                return False
+
             self.log.info("Closed loop state is WAITING_APPLY; issuing correction.")
             await self.rem.mtaos.cmd_issueCorrection.start(timeout=self.long_timeout)
-        else:
-            self.log.info(
-                f"Closed loop state is {MTAOS.ClosedLoopState(closed_loop_state.state)!r}; nothing to do."
-            )
+            correction_done_time = time.monotonic()
+
+            if (
+                mount_in_position is not None
+                and mount_in_position.done()
+                and not mount_in_position.cancelled()
+                and correction_done_time > mount_in_position.result()
+            ):
+                self.log.info(
+                    "AOS correction completed after mount was in position; "
+                    "waiting for mount to be in position again."
+                )
+                await self.wait_for_mtmount_inposition(
+                    timeout=self.long_timeout, wait_settle=False
+                )
+
+        return True
 
     async def wait_for_inposition(
         self,
