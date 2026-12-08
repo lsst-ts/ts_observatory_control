@@ -347,9 +347,9 @@ class BaseTCS(RemoteGroup, metaclass=abc.ABCMeta):
         """
         getattr(self.rem, self.ptg_name).cmd_azElTarget.set(
             targetName=target_name,
-            azDegs=Angle(az, unit=u.deg).deg,
-            elDegs=Angle(el, unit=u.deg).deg,
-            rotPA=Angle(rot_tel, unit=u.deg).deg,
+            azDegs=float(Angle(az, unit=u.deg).deg),
+            elDegs=float(Angle(el, unit=u.deg).deg),
+            rotPA=float(Angle(rot_tel, unit=u.deg).deg),
         )
         check = self.set_azel_slew_checks(wait_dome=wait_dome)
 
