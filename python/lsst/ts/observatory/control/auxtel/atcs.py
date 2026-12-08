@@ -1878,7 +1878,11 @@ class ATCS(BaseTCS):
         self._resolve_in_position(in_position)
         return in_position_result
 
-    async def wait_for_atdome_inposition(self, timeout: float) -> str:
+    async def wait_for_atdome_inposition(
+        self,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
         """Wait until the telescope is cleared by the dome.
 
         Instead of waiting until the dome finishes moving. This method will
@@ -1889,6 +1893,9 @@ class ATCS(BaseTCS):
         ----------
         timeout: `float`
             How long should it wait before timing out.
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the dome got
+            in position (or immediately if dome following is disabled).
 
         Returns
         -------
@@ -1911,6 +1918,7 @@ class ATCS(BaseTCS):
             )
             await asyncio.wait_for(self.dome_az_in_position.wait(), timeout=timeout)
         self.log.info("ATDome in position.")
+        self._resolve_in_position(in_position)
         return "ATDome in position."
 
     async def wait_for_atdome_shutter_inposition(self) -> str:
