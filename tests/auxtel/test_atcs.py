@@ -23,6 +23,7 @@ import asyncio
 import copy
 import logging
 import pathlib
+import time
 import typing
 import unittest
 import unittest.mock
@@ -1239,6 +1240,38 @@ class TestATTCS(ATCSAsyncMock):
         )
 
         self.atcs.rem.atptg.cmd_stopTracking.start.assert_not_awaited()
+
+    async def test_wait_for_inposition_resolves_in_position(self) -> None:
+        await self.atcs.enable()
+        await self.atcs.assert_all_enabled()
+
+        loop = asyncio.get_running_loop()
+        in_position: dict[str, asyncio.Future[float]] = {
+            "atmcs": loop.create_future(),
+            "atdome": loop.create_future(),
+        }
+
+        start_time = time.monotonic()
+        await self.atcs.wait_for_inposition(
+            timeout=self.atcs.long_timeout,
+            wait_settle=False,
+            in_position=in_position,
+        )
+        end_time = time.monotonic()
+
+        for component, future in in_position.items():
+            assert future.done(), component
+            assert start_time <= future.result() <= end_time
+
+    async def test_wait_for_inposition_without_in_position(self) -> None:
+        await self.atcs.enable()
+        await self.atcs.assert_all_enabled()
+
+        status = await self.atcs.wait_for_inposition(
+            timeout=self.atcs.long_timeout, wait_settle=False
+        )
+
+        assert len(status) == 2
 
     async def test_slew_icrs(self) -> None:
         await self.atcs.enable()
