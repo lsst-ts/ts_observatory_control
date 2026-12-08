@@ -616,6 +616,7 @@ class MTCS(BaseTCS):
         timeout: float,
         wait_settle: bool = True,
         check: typing.Optional[typing.Any] = None,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
     ) -> typing.List[str]:
         """Wait for Mount, Dome and Rotator to be in position.
 
@@ -627,6 +628,12 @@ class MTCS(BaseTCS):
             After slew complets, add an addional settle wait before returning.
         check : `types.SimpleNamespace` or `None`
             Override `self.check` for defining which resources are used.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Futures keyed by component name (``mtmount``, ``mtdome``,
+            ``mtrotator``, ``mthexapod_1``, ``mthexapod_2``). Each one is
+            resolved with the time (`time.monotonic`) its component got in
+            position. Components without an entry are waited for but not
+            recorded.
 
         Returns
         -------
@@ -636,6 +643,7 @@ class MTCS(BaseTCS):
         # Creates a copy of check so it can be freely modified to control what
         # needs to be verified at each stage of the process.
         _check = copy.copy(self.check) if check is None else copy.copy(check)
+        _in_position = dict() if in_position is None else in_position
 
         status_tasks: typing.List[asyncio.Task] = list()
 
@@ -645,45 +653,43 @@ class MTCS(BaseTCS):
             # always be unchecked and we will use NewMTMount to manage that.
             status_tasks.append(
                 asyncio.create_task(
-                    self.wait_for_mtmount_inposition(timeout, wait_settle)
+                    self.wait_for_mtmount_inposition(
+                        timeout,
+                        wait_settle,
+                        in_position=_in_position.get("mtmount"),
+                    )
                 )
             )
 
         if _check.mtdome:
             status_tasks.append(
-                asyncio.create_task(self.wait_for_dome_inposition(timeout))
+                asyncio.create_task(
+                    self.wait_for_dome_inposition(
+                        timeout, in_position=_in_position.get("mtdome")
+                    )
+                )
             )
 
         if _check.mtrotator:
             status_tasks.append(
-                asyncio.create_task(self.wait_for_rotator_inposition(timeout))
-            )
-
-        if _check.mthexapod_1:
-            status_tasks.append(
                 asyncio.create_task(
-                    self._handle_in_position(
-                        in_position_event=self.rem.mthexapod_1.evt_inPosition,
-                        timeout=timeout,
-                        settle_time=0.0,
-                        component_name="Camera Hexapod",
-                        race_condition_timeout=self.hexapod_race_condition_timeout,
+                    self.wait_for_rotator_inposition(
+                        timeout, in_position=_in_position.get("mtrotator")
                     )
                 )
             )
 
-        if _check.mthexapod_2:
-            status_tasks.append(
-                asyncio.create_task(
-                    self._handle_in_position(
-                        in_position_event=self.rem.mthexapod_2.evt_inPosition,
-                        timeout=timeout,
-                        settle_time=0.0,
-                        component_name="M2 Hexapod",
-                        race_condition_timeout=self.hexapod_race_condition_timeout,
+        for hexapod in ("mthexapod_1", "mthexapod_2"):
+            if getattr(_check, hexapod):
+                status_tasks.append(
+                    asyncio.create_task(
+                        self.wait_for_hexapod_inposition(
+                            hexapod,
+                            timeout=timeout,
+                            in_position=_in_position.get(hexapod),
+                        )
                     )
                 )
-            )
         status: typing.List[str] = []
         for s in await asyncio.gather(*status_tasks):
             status.append(f"{s!r}")
