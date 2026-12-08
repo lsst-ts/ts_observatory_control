@@ -576,6 +576,41 @@ class MTCS(BaseTCS):
 
         return True
 
+    async def wait_for_hexapod_inposition(
+        self,
+        component: str,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
+        """Wait for a hexapod to be in position.
+
+        Parameters
+        ----------
+        component : `str`
+            Hexapod component attribute name, ``mthexapod_1`` (Camera Hexapod)
+            or ``mthexapod_2`` (M2 Hexapod).
+        timeout : `float`
+            How long to wait for in position (in seconds).
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the hexapod
+            got in position.
+
+        Returns
+        -------
+        `str`
+            Message indicating the hexapod is in position.
+        """
+        component_names = dict(mthexapod_1="Camera Hexapod", mthexapod_2="M2 Hexapod")
+        in_position_result = await self._handle_in_position(
+            in_position_event=getattr(self.rem, component).evt_inPosition,
+            timeout=timeout,
+            settle_time=0.0,
+            component_name=component_names[component],
+            race_condition_timeout=self.hexapod_race_condition_timeout,
+        )
+        self._resolve_in_position(in_position)
+        return in_position_result
+
     async def wait_for_inposition(
         self,
         timeout: float,
