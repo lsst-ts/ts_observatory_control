@@ -772,7 +772,10 @@ class MTCS(BaseTCS):
             await asyncio.sleep(self.fast_timeout)
 
     async def wait_for_mtmount_inposition(
-        self, timeout: float, wait_settle: bool = True
+        self,
+        timeout: float,
+        wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> None:
         """Wait for the MTMount `inPosition` event.
 
@@ -783,6 +786,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command add an addional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the mount got
+            in position.
         """
 
         self.log.debug("Wait for mtmount in position events.")
@@ -803,6 +809,7 @@ class MTCS(BaseTCS):
                 race_condition_timeout=self.mtmount_race_condition_timeout,
             ),
         )
+        self._resolve_in_position(in_position)
 
     async def wait_for_dome_inposition(
         self, timeout: float, wait_settle: bool = True
