@@ -970,6 +970,7 @@ class MTCS(BaseTCS):
         self,
         timeout: float,
         wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> str:
         """Wait for the Rotator `inPosition` event.
 
@@ -980,6 +981,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command add an addional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the rotator
+            got in position.
 
         Returns
         -------
@@ -1031,6 +1035,8 @@ class MTCS(BaseTCS):
             current_position = (
                 await self.rem.mtrotator.tel_rotation.aget(timeout=timeout)
             ).actualPosition
+
+        self._resolve_in_position(in_position)
 
         return in_position_result
 
