@@ -1844,13 +1844,20 @@ class ATCS(BaseTCS):
 
         return status
 
-    async def wait_for_atmcs_inposition(self, timeout: float) -> str:
+    async def wait_for_atmcs_inposition(
+        self,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
         """Wait for inPosition of atmcs to be ready.
 
         Parameters
         ----------
         timeout: `float`
             How long should it wait before timing out.
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the ATMCS got
+            in position (after the settle time).
 
         Returns
         -------
@@ -1862,12 +1869,14 @@ class ATCS(BaseTCS):
         asyncio.TimeoutError
             If does not get a status update in less then `timeout` seconds.
         """
-        return await self._handle_in_position(
+        in_position_result = await self._handle_in_position(
             in_position_event=self.rem.atmcs.evt_allAxesInPosition,
             timeout=timeout,
             settle_time=self.tel_settle_time,
             component_name="ATMCS",
         )
+        self._resolve_in_position(in_position)
+        return in_position_result
 
     async def wait_for_atdome_inposition(self, timeout: float) -> str:
         """Wait until the telescope is cleared by the dome.
