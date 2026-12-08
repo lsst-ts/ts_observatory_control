@@ -2406,6 +2406,7 @@ class BaseTCS(RemoteGroup, metaclass=abc.ABCMeta):
         timeout: float,
         wait_settle: bool,
         check: typing.Optional[typing.Any] = None,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
     ) -> typing.List[str]:
         """Wait for both the ATMCS and ATDome to be in position.
 
@@ -2421,6 +2422,11 @@ class BaseTCS(RemoteGroup, metaclass=abc.ABCMeta):
             After slew complets, add an addional settle wait before returning.
         check : `types.SimpleNamespace` or `None`
             Override `self.check` for defining which resources are used.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Futures keyed by component name (as in ``check``). Each one is
+            resolved with the time (`time.monotonic`) its component got in
+            position. Components without an entry are waited for but not
+            recorded.
 
         Returns
         -------
