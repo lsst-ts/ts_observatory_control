@@ -812,7 +812,10 @@ class MTCS(BaseTCS):
         self._resolve_in_position(in_position)
 
     async def wait_for_dome_inposition(
-        self, timeout: float, wait_settle: bool = True
+        self,
+        timeout: float,
+        wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> str:
         """Wait for the Dome to be in position.
 
@@ -823,6 +826,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command, add an additional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the dome got
+            in position.
 
         Returns
         -------
@@ -862,6 +868,7 @@ class MTCS(BaseTCS):
         self.log.info(
             f"MTDome in position: {vignetted=!r}, {azimuth=!r}, {elevation!r} and {shutter!r}."
         )
+        self._resolve_in_position(in_position)
 
         return "MTDome in position."
 
