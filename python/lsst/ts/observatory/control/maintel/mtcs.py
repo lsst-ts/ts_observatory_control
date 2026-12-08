@@ -366,18 +366,19 @@ class MTCS(BaseTCS):
 
             # Handle the AOS closed loop concurrently with the slew. If a
             # correction is ready (or being processed) it is applied while
-            # the telescope is moving. The future below is resolved with the
-            # time the mount gets in position, so corrections are not started
-            # afterwards and, if one finishes afterwards, the mount in
-            # position is re-checked.
-            mount_in_position: asyncio.Future[float] = (
-                asyncio.get_running_loop().create_future()
-            )
+            # the telescope is moving. Each future below is resolved with the
+            # time (time.monotonic) the component got in position. They are
+            # used to avoid starting a correction once the mount is in
+            # position and to re-check only the components that were already
+            # in position when a correction was applied.
+            loop = asyncio.get_running_loop()
+            in_position: dict[str, asyncio.Future[float]] = {
+                component: loop.create_future()
+                for component in ("mtmount", "mthexapod_1", "mthexapod_2")
+                if getattr(_check, component)
+            }
             handle_aos_close_loop_task = asyncio.create_task(
-                self.handle_aos_close_loop(
-                    wait=True,
-                    mount_in_position=mount_in_position if _check.mtmount else None,
-                )
+                self.handle_aos_close_loop(wait=True, in_position=in_position)
             )
 
             self.log.debug("Scheduling check coroutines")
@@ -387,7 +388,9 @@ class MTCS(BaseTCS):
                 self.scheduled_coro.append(
                     asyncio.create_task(
                         self.wait_for_mtmount_inposition(
-                            timeout=slew_timeout, wait_settle=wait_settle
+                            timeout=slew_timeout,
+                            wait_settle=wait_settle,
+                            in_position=in_position.get("mtmount"),
                         )
                     )
                 )
@@ -397,7 +400,10 @@ class MTCS(BaseTCS):
             _check.mtmount = False
             check_tcs_no_dome_no_mount_task = asyncio.create_task(
                 self.wait_for_inposition(
-                    timeout=slew_timeout, wait_settle=wait_settle, check=_check
+                    timeout=slew_timeout,
+                    wait_settle=wait_settle,
+                    check=_check,
+                    in_position=in_position,
                 )
             )
             self.scheduled_coro.append(asyncio.create_task(self.monitor_position()))
@@ -409,12 +415,11 @@ class MTCS(BaseTCS):
                     await self.cancel_not_done(self.scheduled_coro)
                     check_tcs_no_dome_no_mount_task.cancel()
                     handle_aos_close_loop_task.cancel()
-                    mount_in_position.cancel()
+                    for future in in_position.values():
+                        future.cancel()
                     raise e
                 else:
                     self.log.info("Mount in position.")
-                    if not mount_in_position.done():
-                        mount_in_position.set_result(time.monotonic())
                     break
 
             # Now that the mount is in position we wait for everything else
