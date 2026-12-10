@@ -8,7 +8,32 @@ Version History
 
 .. towncrier release notes start
 
-v0.51.4 (2026-12-02)
+v0.54.0 (2026-12-10)
+====================
+
+New Features
+------------
+
+- Added ``shutterDetailedState`` to the ``TakeImage``, ``TakeImageFull`` and ``All`` usages in ``LSSTCam``. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+- Added a method to ``BaseCamera`` to wait for the camera shutter to be in a specific state. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+
+
+Bug Fixes
+---------
+
+- Fixes how ``BaseTCS.point_azel`` sets the values of ``cmd_azElTarget`` to ensure they are Python floats. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+
+
+Other Changes and Additions
+---------------------------
+
+- Added mocking of the camera shutter to ``mock/base_camera_async_mock.py``. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+- Refactored how the slew flag is set in ``_handle_m1m3_booster_valve`` in ``maintel/mtcs.py``. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+- Improved handling of the force controller state event in ``mock/mtcs_async_mock.py``. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+- Increased the log level of the message emitted after the slew flag is set from debug to info in ``maintel/mtcs.py``. (`RSO-906 <https://rubinobs.atlassian.net//browse/RSO-906>`_)
+
+
+v0.53.4 (2026-12-02)
 ====================
 
 Bug Fixes
@@ -25,7 +50,7 @@ Other Changes and Additions
 - In ``maintel/mtcs.py``, fix the ``MTCS.unpark_dome`` log message to say the dome is waiting to leave the PARKED state. (`RSO-1232 <https://rubinobs.atlassian.net//browse/RSO-1232>`_)
 
 
-v0.51.3 (2026-11-17)
+v0.53.3 (2026-11-17)
 ====================
 
 Bug Fixes
@@ -44,7 +69,7 @@ Other Changes and Additions
 - Swapped LEDOff and LEDOn. This was a known ToDo. (`RSO-1212 <https://rubinobs.atlassian.net//browse/RSO-1212>`_)
 
 
-v0.51.2 (2026-11-05)
+v0.53.2 (2026-11-05)
 ====================
 
 New Features
