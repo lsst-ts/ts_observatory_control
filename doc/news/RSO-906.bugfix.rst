@@ -1,0 +1,1 @@
+Fixes how ``BaseTCS.point_azel`` sets the values of ``cmd_azElTarget`` to ensure they are Python floats.
