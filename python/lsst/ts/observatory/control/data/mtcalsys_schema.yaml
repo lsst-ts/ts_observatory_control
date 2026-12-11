@@ -27,7 +27,7 @@ properties:
     items:
       type: string
       enum:
-        - M385L3
+        - M365L3
         - M455L4
         - M505L4
         - M565L3
@@ -36,7 +36,7 @@ properties:
         - M810L3
         - M850L3
         - M940L3
-        - M1050L4
+        - M1100L1
   dac_value:
     description: Level of LED brightness (0-1.0)
     type: number
