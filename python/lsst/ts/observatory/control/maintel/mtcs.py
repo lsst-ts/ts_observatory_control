@@ -26,6 +26,8 @@ import contextlib
 import copy
 import enum
 import logging
+import time
+import types
 import typing
 
 import astropy.units as u
@@ -248,6 +250,9 @@ class MTCS(BaseTCS):
         self._dome_el_in_position = asyncio.Event()
         self._dome_el_in_position.clear()
 
+        # Lock to synchronize AOS corrections being applied.
+        self._aos_corrections_lock = asyncio.Lock()
+
     async def enable_ccw_following(self) -> None:
         """Enable camera cable wrap following the rotator."""
 
@@ -354,11 +359,27 @@ class MTCS(BaseTCS):
                         asyncio.create_task(self.check_component_state(comp))
                     )
 
-            await self.handle_aos_close_loop()
             await slew_cmd.start(timeout=slew_timeout)
             self._dome_az_in_position.clear()
             if offset_cmd is not None:
                 await offset_cmd.start(timeout=self.fast_timeout)
+
+            # Handle the AOS closed loop concurrently with the slew. If a
+            # correction is ready (or being processed) it is applied while
+            # the telescope is moving. Each future below is resolved with the
+            # time (time.monotonic) the component got in position. They are
+            # used to avoid starting a correction once the mount is in
+            # position and to re-check only the components that were already
+            # in position when a correction was applied.
+            loop = asyncio.get_running_loop()
+            in_position: dict[str, asyncio.Future[float]] = {
+                component: loop.create_future()
+                for component in ("mtmount", "mthexapod_1", "mthexapod_2")
+                if getattr(_check, component)
+            }
+            handle_aos_close_loop_task = asyncio.create_task(
+                self.handle_aos_close_loop(wait=True, in_position=in_position)
+            )
 
             self.log.debug("Scheduling check coroutines")
 
@@ -367,7 +388,9 @@ class MTCS(BaseTCS):
                 self.scheduled_coro.append(
                     asyncio.create_task(
                         self.wait_for_mtmount_inposition(
-                            timeout=slew_timeout, wait_settle=wait_settle
+                            timeout=slew_timeout,
+                            wait_settle=wait_settle,
+                            in_position=in_position.get("mtmount"),
                         )
                     )
                 )
@@ -377,10 +400,12 @@ class MTCS(BaseTCS):
             _check.mtmount = False
             check_tcs_no_dome_no_mount_task = asyncio.create_task(
                 self.wait_for_inposition(
-                    timeout=slew_timeout, wait_settle=wait_settle, check=_check
+                    timeout=slew_timeout,
+                    wait_settle=wait_settle,
+                    check=_check,
+                    in_position=in_position,
                 )
             )
-
             self.scheduled_coro.append(asyncio.create_task(self.monitor_position()))
 
             for task in asyncio.as_completed(self.scheduled_coro):
@@ -389,6 +414,9 @@ class MTCS(BaseTCS):
                 except BaseException as e:
                     await self.cancel_not_done(self.scheduled_coro)
                     check_tcs_no_dome_no_mount_task.cancel()
+                    handle_aos_close_loop_task.cancel()
+                    for future in in_position.values():
+                        future.cancel()
                     raise e
                 else:
                     self.log.info("Mount in position.")
@@ -407,6 +435,29 @@ class MTCS(BaseTCS):
                 if check_mtdome
                 else utils.make_done_future()
             )
+
+            # Before exiting the m1m3 booster valve, check status of the AOS
+            # correction. Acquiring the lock guarantees we don't cancel the
+            # task while it is applying a correction (or re-checking the mount
+            # in position after one). If it is still waiting for the MTAOS to
+            # finish processing, give up; the correction is left for later.
+            async with self._aos_corrections_lock:
+                if not handle_aos_close_loop_task.done():
+                    self.log.info(
+                        "AOS correction not ready by the time the mount got in "
+                        "position; skipping."
+                    )
+                    handle_aos_close_loop_task.cancel()
+            await asyncio.wait([handle_aos_close_loop_task])
+            if (
+                not handle_aos_close_loop_task.cancelled()
+                and handle_aos_close_loop_task.exception() is not None
+            ):
+                self.log.error(
+                    "Failed to handle AOS closed loop during slew; continuing.",
+                    exc_info=handle_aos_close_loop_task.exception(),
+                )
+
         self.log.info("Waiting for remaining TCS components to be in position.")
         await self.process_as_completed(self.scheduled_coro)
         self.scheduled_coro = [task for task in self.scheduled_coro if not task.done()]
@@ -415,31 +466,162 @@ class MTCS(BaseTCS):
             self.log.info("Waiting for dome to be in position.")
         await self.process_as_completed(self.scheduled_coro)
 
-    async def handle_aos_close_loop(self) -> None:
+    async def handle_aos_close_loop(
+        self,
+        wait: bool = False,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
+        timeout: float | None = None,
+    ) -> bool:
         """Handle MTAOS close loop.
 
         This method checks if MTAOS corrections are ready to be applied
         and instruct the MTAOS to apply them.
 
         It is a no-op if MTAOS is idle.
+
+        Parameters
+        ----------
+        wait : `bool`, optional
+            If the MTAOS is processing a correction, wait for it to be ready
+            and apply it? Default: False.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Used when this method runs concurrently with a slew. Maps the
+            components the slew is waiting for (``mtmount``, ``mthexapod_1``
+            and/or ``mthexapod_2``) to futures resolved with the time
+            (`time.monotonic`) each one reported in position.
+
+            - If the ``mtmount`` future is done before the correction is
+              issued, the correction is skipped and left for a later call,
+              since applying it would introduce a pointing offset after the
+              mount is in position.
+            - After the correction, wait again for every component whose
+              future was resolved before the correction completed. The
+              correction moves the hexapods and (through the pointing
+              correction) the mount, and both acknowledge the commands before
+              the motion completes, so an in position reported before then
+              may be stale. Components not yet in position are left to the
+              slew's own wait.
+        timeout : `float` or `None`, optional
+            How long to wait for the MTAOS to finish processing when
+            ``wait=True`` (in seconds). Default: ``self.long_timeout``.
+
+        Returns
+        -------
+        `bool`
+            `True` if a correction was issued, `False` otherwise.
         """
+        self.rem.mtaos.evt_closedLoopState.flush()
         closed_loop_state = await self.rem.mtaos.evt_closedLoopState.aget(
             timeout=self.fast_timeout
         )
+        state = MTAOS.ClosedLoopState(closed_loop_state.state)
 
-        if closed_loop_state.state == MTAOS.ClosedLoopState.WAITING_APPLY:
+        if wait and state == MTAOS.ClosedLoopState.PROCESSING:
+            self.log.info(
+                f"Closed loop state is {state!r} and {wait=}; waiting for correction."
+            )
+            _timeout = self.long_timeout if timeout is None else timeout
+            try:
+                while state == MTAOS.ClosedLoopState.PROCESSING:
+                    closed_loop_state = await self.rem.mtaos.evt_closedLoopState.next(
+                        flush=False, timeout=_timeout
+                    )
+                    state = MTAOS.ClosedLoopState(closed_loop_state.state)
+            except asyncio.TimeoutError:
+                self.log.warning(
+                    f"No closed loop state transition after {_timeout}s while "
+                    f"{MTAOS.ClosedLoopState.PROCESSING!r}; continuing."
+                )
+                return False
+
+        if state != MTAOS.ClosedLoopState.WAITING_APPLY:
+            self.log.info(f"Closed loop state is {state!r}; nothing to do.")
+            return False
+
+        _in_position = dict() if in_position is None else in_position
+
+        # Hold the lock while deciding, issuing the correction and, if needed,
+        # re-checking components in position, so a concurrent slew can wait
+        # for the whole operation to finish before moving on.
+        async with self._aos_corrections_lock:
+            mount_in_position = _in_position.get("mtmount")
+            if mount_in_position is not None and mount_in_position.done():
+                self.log.info(
+                    "Closed loop state is WAITING_APPLY but mount is already in "
+                    "position; skipping correction to avoid a pointing offset."
+                )
+                return False
+
             self.log.info("Closed loop state is WAITING_APPLY; issuing correction.")
             await self.rem.mtaos.cmd_issueCorrection.start(timeout=self.long_timeout)
-        else:
-            self.log.info(
-                f"Closed loop state is {MTAOS.ClosedLoopState(closed_loop_state.state)!r}; nothing to do."
-            )
+            correction_done_time = time.monotonic()
+
+            recheck_components = [
+                component
+                for component, future in _in_position.items()
+                if future.done()
+                and not future.cancelled()
+                and future.result() < correction_done_time
+            ]
+            if recheck_components:
+                self.log.info(
+                    f"{', '.join(recheck_components)} reported in position before "
+                    "the AOS correction completed; waiting for in position again."
+                )
+                recheck = types.SimpleNamespace(
+                    mtmount="mtmount" in recheck_components,
+                    mtdome=False,
+                    mtrotator=False,
+                    mthexapod_1="mthexapod_1" in recheck_components,
+                    mthexapod_2="mthexapod_2" in recheck_components,
+                )
+                await self.wait_for_inposition(
+                    timeout=self.long_timeout, wait_settle=False, check=recheck
+                )
+
+        return True
+
+    async def wait_for_hexapod_inposition(
+        self,
+        component: str,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
+        """Wait for a hexapod to be in position.
+
+        Parameters
+        ----------
+        component : `str`
+            Hexapod component attribute name, ``mthexapod_1`` (Camera Hexapod)
+            or ``mthexapod_2`` (M2 Hexapod).
+        timeout : `float`
+            How long to wait for in position (in seconds).
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the hexapod
+            got in position.
+
+        Returns
+        -------
+        `str`
+            Message indicating the hexapod is in position.
+        """
+        component_names = dict(mthexapod_1="Camera Hexapod", mthexapod_2="M2 Hexapod")
+        in_position_result = await self._handle_in_position(
+            in_position_event=getattr(self.rem, component).evt_inPosition,
+            timeout=timeout,
+            settle_time=0.0,
+            component_name=component_names[component],
+            race_condition_timeout=self.hexapod_race_condition_timeout,
+        )
+        self._resolve_in_position(in_position)
+        return in_position_result
 
     async def wait_for_inposition(
         self,
         timeout: float,
         wait_settle: bool = True,
         check: typing.Optional[typing.Any] = None,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
     ) -> typing.List[str]:
         """Wait for Mount, Dome and Rotator to be in position.
 
@@ -451,6 +633,12 @@ class MTCS(BaseTCS):
             After slew complets, add an addional settle wait before returning.
         check : `types.SimpleNamespace` or `None`
             Override `self.check` for defining which resources are used.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Futures keyed by component name (``mtmount``, ``mtdome``,
+            ``mtrotator``, ``mthexapod_1``, ``mthexapod_2``). Each one is
+            resolved with the time (`time.monotonic`) its component got in
+            position. Components without an entry are waited for but not
+            recorded.
 
         Returns
         -------
@@ -460,6 +648,7 @@ class MTCS(BaseTCS):
         # Creates a copy of check so it can be freely modified to control what
         # needs to be verified at each stage of the process.
         _check = copy.copy(self.check) if check is None else copy.copy(check)
+        _in_position = dict() if in_position is None else in_position
 
         status_tasks: typing.List[asyncio.Task] = list()
 
@@ -469,45 +658,43 @@ class MTCS(BaseTCS):
             # always be unchecked and we will use NewMTMount to manage that.
             status_tasks.append(
                 asyncio.create_task(
-                    self.wait_for_mtmount_inposition(timeout, wait_settle)
+                    self.wait_for_mtmount_inposition(
+                        timeout,
+                        wait_settle,
+                        in_position=_in_position.get("mtmount"),
+                    )
                 )
             )
 
         if _check.mtdome:
             status_tasks.append(
-                asyncio.create_task(self.wait_for_dome_inposition(timeout))
+                asyncio.create_task(
+                    self.wait_for_dome_inposition(
+                        timeout, in_position=_in_position.get("mtdome")
+                    )
+                )
             )
 
         if _check.mtrotator:
             status_tasks.append(
-                asyncio.create_task(self.wait_for_rotator_inposition(timeout))
-            )
-
-        if _check.mthexapod_1:
-            status_tasks.append(
                 asyncio.create_task(
-                    self._handle_in_position(
-                        in_position_event=self.rem.mthexapod_1.evt_inPosition,
-                        timeout=timeout,
-                        settle_time=0.0,
-                        component_name="Camera Hexapod",
-                        race_condition_timeout=self.hexapod_race_condition_timeout,
+                    self.wait_for_rotator_inposition(
+                        timeout, in_position=_in_position.get("mtrotator")
                     )
                 )
             )
 
-        if _check.mthexapod_2:
-            status_tasks.append(
-                asyncio.create_task(
-                    self._handle_in_position(
-                        in_position_event=self.rem.mthexapod_2.evt_inPosition,
-                        timeout=timeout,
-                        settle_time=0.0,
-                        component_name="M2 Hexapod",
-                        race_condition_timeout=self.hexapod_race_condition_timeout,
+        for hexapod in ("mthexapod_1", "mthexapod_2"):
+            if getattr(_check, hexapod):
+                status_tasks.append(
+                    asyncio.create_task(
+                        self.wait_for_hexapod_inposition(
+                            hexapod,
+                            timeout=timeout,
+                            in_position=_in_position.get(hexapod),
+                        )
                     )
                 )
-            )
         status: typing.List[str] = []
         for s in await asyncio.gather(*status_tasks):
             status.append(f"{s!r}")
@@ -631,7 +818,10 @@ class MTCS(BaseTCS):
             await asyncio.sleep(self.fast_timeout)
 
     async def wait_for_mtmount_inposition(
-        self, timeout: float, wait_settle: bool = True
+        self,
+        timeout: float,
+        wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> None:
         """Wait for the MTMount `inPosition` event.
 
@@ -642,6 +832,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command add an addional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the mount got
+            in position.
         """
 
         self.log.debug("Wait for mtmount in position events.")
@@ -662,9 +855,13 @@ class MTCS(BaseTCS):
                 race_condition_timeout=self.mtmount_race_condition_timeout,
             ),
         )
+        self._resolve_in_position(in_position)
 
     async def wait_for_dome_inposition(
-        self, timeout: float, wait_settle: bool = True
+        self,
+        timeout: float,
+        wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> str:
         """Wait for the Dome to be in position.
 
@@ -675,6 +872,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command, add an additional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the dome got
+            in position.
 
         Returns
         -------
@@ -714,6 +914,7 @@ class MTCS(BaseTCS):
         self.log.info(
             f"MTDome in position: {vignetted=!r}, {azimuth=!r}, {elevation!r} and {shutter!r}."
         )
+        self._resolve_in_position(in_position)
 
         return "MTDome in position."
 
@@ -810,6 +1011,7 @@ class MTCS(BaseTCS):
         self,
         timeout: float,
         wait_settle: bool = True,
+        in_position: asyncio.Future[float] | None = None,
     ) -> str:
         """Wait for the Rotator `inPosition` event.
 
@@ -820,6 +1022,9 @@ class MTCS(BaseTCS):
         wait_settle: `bool`
             After receiving the in position command add an addional settle
             wait? (default: True)
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the rotator
+            got in position.
 
         Returns
         -------
@@ -871,6 +1076,8 @@ class MTCS(BaseTCS):
             current_position = (
                 await self.rem.mtrotator.tel_rotation.aget(timeout=timeout)
             ).actualPosition
+
+        self._resolve_in_position(in_position)
 
         return in_position_result
 

@@ -22,6 +22,7 @@
 import asyncio
 import copy
 import logging
+import time
 import types
 import typing
 import unittest.mock
@@ -3536,6 +3537,472 @@ class TestMTCS(MTCSAsyncMock):
         self.mtcs.rem.mtaos.cmd_startClosedLoop.set_start.assert_awaited_once_with(
             config=config, timeout=self.mtcs.aos_closed_loop_timeout
         )
+
+    def _set_closed_loop_state(self, state: xml.enums.MTAOS.ClosedLoopState) -> None:
+        self._mtaos_evt_closed_loop_state.state = state
+
+    def _set_closed_loop_next_state(
+        self, state: xml.enums.MTAOS.ClosedLoopState | None
+    ) -> None:
+        """Make the next closedLoopState event report ``state``, or time out
+        if ``state`` is `None`.
+        """
+
+        async def next_state(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+            if state is None:
+                raise asyncio.TimeoutError()
+            return types.SimpleNamespace(state=state)
+
+        self.mtcs.rem.mtaos.evt_closedLoopState.next.side_effect = next_state
+
+    async def test_handle_aos_close_loop_idle(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.IDLE)
+
+        assert not await self.mtcs.handle_aos_close_loop(wait=True)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_waiting_apply(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        with unittest.mock.patch.object(
+            self.mtcs, "wait_for_mtmount_inposition", unittest.mock.AsyncMock()
+        ) as wait_for_mtmount_inposition:
+            assert await self.mtcs.handle_aos_close_loop()
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        wait_for_mtmount_inposition.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_processing_no_wait(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.PROCESSING)
+        self._set_closed_loop_next_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        assert not await self.mtcs.handle_aos_close_loop(wait=False)
+
+        self.mtcs.rem.mtaos.evt_closedLoopState.next.assert_not_awaited()
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_processing_wait(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.PROCESSING)
+        self._set_closed_loop_next_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        assert await self.mtcs.handle_aos_close_loop(wait=True)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+
+    async def test_handle_aos_close_loop_processing_timeout(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.PROCESSING)
+        self._set_closed_loop_next_state(None)
+
+        assert not await self.mtcs.handle_aos_close_loop(wait=True)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_processing_to_error(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.PROCESSING)
+        self._set_closed_loop_next_state(xml.enums.MTAOS.ClosedLoopState.ERROR)
+
+        assert not await self.mtcs.handle_aos_close_loop(wait=True)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_mount_already_in_position(self) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+        mount_in_position: asyncio.Future[float] = (
+            asyncio.get_running_loop().create_future()
+        )
+        mount_in_position.set_result(time.monotonic())
+
+        assert not await self.mtcs.handle_aos_close_loop(
+            wait=True, in_position={"mtmount": mount_in_position}
+        )
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_mount_in_position_during_correction(
+        self,
+    ) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+        mount_in_position: asyncio.Future[float] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+        async def issue_correction(*args: typing.Any, **kwargs: typing.Any) -> None:
+            # Mount gets in position while the correction is being applied.
+            mount_in_position.set_result(time.monotonic())
+            await asyncio.sleep(0.1)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.side_effect = issue_correction
+
+        with unittest.mock.patch.object(
+            self.mtcs, "wait_for_mtmount_inposition", unittest.mock.AsyncMock()
+        ) as wait_for_mtmount_inposition:
+            assert await self.mtcs.handle_aos_close_loop(
+                wait=True, in_position={"mtmount": mount_in_position}
+            )
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        wait_for_mtmount_inposition.assert_awaited_once()
+
+    async def test_handle_aos_close_loop_correction_before_mount_in_position(
+        self,
+    ) -> None:
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+        mount_in_position: asyncio.Future[float] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+        with unittest.mock.patch.object(
+            self.mtcs, "wait_for_mtmount_inposition", unittest.mock.AsyncMock()
+        ) as wait_for_mtmount_inposition:
+            assert await self.mtcs.handle_aos_close_loop(
+                wait=True, in_position={"mtmount": mount_in_position}
+            )
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        wait_for_mtmount_inposition.assert_not_awaited()
+
+    def _delay_mount_in_position(
+        self, delay: float
+    ) -> "unittest.mock._patch[unittest.mock.AsyncMock]":
+        """Patch `wait_for_mtmount_inposition` so the mount takes ``delay``
+        seconds to get in position, giving the concurrent AOS task time to
+        issue the correction during the slew (the mock mount is otherwise in
+        position immediately).
+        """
+        original = self.mtcs.wait_for_mtmount_inposition
+
+        async def delayed(*args: typing.Any, **kwargs: typing.Any) -> None:
+            await asyncio.sleep(delay)
+            await original(*args, **kwargs)
+
+        return unittest.mock.patch.object(
+            self.mtcs,
+            "wait_for_mtmount_inposition",
+            unittest.mock.AsyncMock(side_effect=delayed),
+        )
+
+    async def test_slew_applies_aos_correction(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        with self._delay_mount_in_position(
+            self.heartbeat_time * 3
+        ) as wait_for_mtmount_inposition:
+            await self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        # Correction completed before the mount was in position; no re-check.
+        wait_for_mtmount_inposition.assert_awaited_once()
+
+    async def test_slew_aos_correction_completes_after_mount_in_position(
+        self,
+    ) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        async def slow_correction(*args: typing.Any, **kwargs: typing.Any) -> None:
+            await asyncio.sleep(self.heartbeat_time * 4)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.side_effect = slow_correction
+
+        with self._delay_mount_in_position(
+            self.heartbeat_time * 2
+        ) as wait_for_mtmount_inposition:
+            await self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        # Once for the slew and once more after the late correction.
+        assert wait_for_mtmount_inposition.await_count == 2
+
+    async def test_slew_aos_correction_fails(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.side_effect = RuntimeError(
+            "Correction rejected."
+        )
+
+        # A failed correction must not fail the slew.
+        with self._delay_mount_in_position(self.heartbeat_time * 3):
+            await self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+
+    async def test_slew_aos_correction_not_ready(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.PROCESSING)
+
+        # MTAOS never finishes processing; the slew must not wait for it.
+        async def never_ready(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+            await asyncio.sleep(3600.0)
+
+        self.mtcs.rem.mtaos.evt_closedLoopState.next.side_effect = never_ready
+
+        await asyncio.wait_for(
+            self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky),
+            timeout=self.mtcs.long_long_timeout,
+        )
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+
+    def _create_in_position_futures(
+        self, *components: str
+    ) -> dict[str, asyncio.Future[float]]:
+        loop = asyncio.get_running_loop()
+        return {component: loop.create_future() for component in components}
+
+    async def test_wait_for_inposition_resolves_in_position(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+
+        check = copy.copy(self.mtcs.check)
+        check.mtdome = False
+        components = ("mtmount", "mtrotator", "mthexapod_1", "mthexapod_2")
+        in_position = self._create_in_position_futures(*components)
+
+        start_time = time.monotonic()
+        await self.mtcs.wait_for_inposition(
+            timeout=self.mtcs.long_timeout,
+            wait_settle=False,
+            check=check,
+            in_position=in_position,
+        )
+        end_time = time.monotonic()
+
+        for component in components:
+            assert in_position[component].done(), component
+            assert start_time <= in_position[component].result() <= end_time
+
+    async def test_wait_for_inposition_partial_in_position(self) -> None:
+        """Components without a future are waited for but not recorded, and
+        futures of unchecked components are left untouched.
+        """
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+
+        check = copy.copy(self.mtcs.check)
+        check.mtdome = False
+        check.mthexapod_2 = False
+        in_position = self._create_in_position_futures("mthexapod_1", "mthexapod_2")
+
+        await self.mtcs.wait_for_inposition(
+            timeout=self.mtcs.long_timeout,
+            wait_settle=False,
+            check=check,
+            in_position=in_position,
+        )
+
+        assert in_position["mthexapod_1"].done()
+        assert not in_position["mthexapod_2"].done()
+
+    async def test_wait_for_component_inposition_resolves_in_position(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+
+        in_position = self._create_in_position_futures(
+            "mtmount", "mtdome", "mtrotator", "mthexapod_1", "mthexapod_2"
+        )
+
+        await self.mtcs.wait_for_mtmount_inposition(
+            timeout=self.mtcs.long_timeout,
+            wait_settle=False,
+            in_position=in_position["mtmount"],
+        )
+        await self.mtcs.wait_for_dome_inposition(
+            timeout=self.mtcs.long_timeout, in_position=in_position["mtdome"]
+        )
+        await self.mtcs.wait_for_rotator_inposition(
+            timeout=self.mtcs.long_timeout, in_position=in_position["mtrotator"]
+        )
+        for hexapod in ("mthexapod_1", "mthexapod_2"):
+            await self.mtcs.wait_for_hexapod_inposition(
+                hexapod,
+                timeout=self.mtcs.long_timeout,
+                in_position=in_position[hexapod],
+            )
+
+        assert all(future.done() for future in in_position.values())
+
+    async def test_wait_for_inposition_does_not_overwrite_in_position(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+
+        in_position = self._create_in_position_futures("mthexapod_1")
+        in_position["mthexapod_1"].set_result(-1.0)
+
+        await self.mtcs.wait_for_hexapod_inposition(
+            "mthexapod_1",
+            timeout=self.mtcs.long_timeout,
+            in_position=in_position["mthexapod_1"],
+        )
+
+        assert in_position["mthexapod_1"].result() == -1.0
+
+    async def _handle_aos_close_loop_recheck(
+        self, in_position: dict[str, asyncio.Future[float]]
+    ) -> unittest.mock.AsyncMock:
+        """Run handle_aos_close_loop with a correction ready and return the
+        mocked `wait_for_inposition` used for the re-check.
+        """
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+        with unittest.mock.patch.object(
+            self.mtcs, "wait_for_inposition", unittest.mock.AsyncMock()
+        ) as wait_for_inposition:
+            assert await self.mtcs.handle_aos_close_loop(
+                wait=True, in_position=in_position
+            )
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        return wait_for_inposition
+
+    def _assert_rechecked(
+        self, wait_for_inposition: unittest.mock.AsyncMock, *components: str
+    ) -> None:
+        wait_for_inposition.assert_awaited_once()
+        assert wait_for_inposition.await_args is not None
+        check = wait_for_inposition.await_args.kwargs["check"]
+        for component in (
+            "mtmount",
+            "mtdome",
+            "mtrotator",
+            "mthexapod_1",
+            "mthexapod_2",
+        ):
+            assert getattr(check, component) == (component in components), component
+
+    async def test_handle_aos_close_loop_rechecks_hexapod_in_position_before(
+        self,
+    ) -> None:
+        in_position = self._create_in_position_futures(
+            "mtmount", "mthexapod_1", "mthexapod_2"
+        )
+        # Camera hexapod in position before the correction, M2 hexapod still
+        # moving and mount still slewing.
+        in_position["mthexapod_1"].set_result(time.monotonic())
+
+        wait_for_inposition = await self._handle_aos_close_loop_recheck(in_position)
+
+        self._assert_rechecked(wait_for_inposition, "mthexapod_1")
+
+    async def test_handle_aos_close_loop_rechecks_in_position_during_correction(
+        self,
+    ) -> None:
+        in_position = self._create_in_position_futures(
+            "mtmount", "mthexapod_1", "mthexapod_2"
+        )
+
+        async def issue_correction(*args: typing.Any, **kwargs: typing.Any) -> None:
+            # Everything reports in position while the correction is applied,
+            # possibly before the new motion started.
+            for future in in_position.values():
+                future.set_result(time.monotonic())
+            await asyncio.sleep(0.1)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.side_effect = issue_correction
+
+        wait_for_inposition = await self._handle_aos_close_loop_recheck(in_position)
+
+        self._assert_rechecked(
+            wait_for_inposition, "mtmount", "mthexapod_1", "mthexapod_2"
+        )
+
+    async def test_handle_aos_close_loop_no_recheck_in_position_after(
+        self,
+    ) -> None:
+        in_position = self._create_in_position_futures(
+            "mtmount", "mthexapod_1", "mthexapod_2"
+        )
+        # Timestamp after the correction completes: in position already
+        # accounts for the correction.
+        in_position["mthexapod_2"].set_result(time.monotonic() + 3600.0)
+
+        wait_for_inposition = await self._handle_aos_close_loop_recheck(in_position)
+
+        wait_for_inposition.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_no_recheck_nothing_in_position(
+        self,
+    ) -> None:
+        in_position = self._create_in_position_futures(
+            "mtmount", "mthexapod_1", "mthexapod_2"
+        )
+
+        wait_for_inposition = await self._handle_aos_close_loop_recheck(in_position)
+
+        wait_for_inposition.assert_not_awaited()
+
+    async def test_handle_aos_close_loop_ignores_cancelled_in_position(
+        self,
+    ) -> None:
+        in_position = self._create_in_position_futures("mthexapod_1", "mthexapod_2")
+        in_position["mthexapod_1"].cancel()
+        in_position["mthexapod_2"].set_result(time.monotonic())
+
+        wait_for_inposition = await self._handle_aos_close_loop_recheck(in_position)
+
+        self._assert_rechecked(wait_for_inposition, "mthexapod_2")
+
+    def _count_hexapod_inposition(
+        self,
+    ) -> tuple["unittest.mock._patch[unittest.mock.AsyncMock]", dict[str, int]]:
+        """Patch `wait_for_hexapod_inposition` to count calls per hexapod."""
+        original = self.mtcs.wait_for_hexapod_inposition
+        counts = {"mthexapod_1": 0, "mthexapod_2": 0}
+
+        async def counting(
+            component: str, *args: typing.Any, **kwargs: typing.Any
+        ) -> str:
+            counts[component] += 1
+            return await original(component, *args, **kwargs)
+
+        return (
+            unittest.mock.patch.object(
+                self.mtcs,
+                "wait_for_hexapod_inposition",
+                unittest.mock.AsyncMock(side_effect=counting),
+            ),
+            counts,
+        )
+
+    async def test_slew_rechecks_hexapods_after_aos_correction(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.WAITING_APPLY)
+
+        # The mock hexapods report in position a couple of seconds into the
+        # slew. Make the correction take long enough for that to happen
+        # before it completes, so both hexapods must be re-checked, while the
+        # mount is still slewing.
+        async def slow_correction(*args: typing.Any, **kwargs: typing.Any) -> None:
+            await asyncio.sleep(self.heartbeat_time * 4)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.side_effect = slow_correction
+
+        patch_hexapods, counts = self._count_hexapod_inposition()
+        with patch_hexapods, self._delay_mount_in_position(
+            self.heartbeat_time * 8
+        ) as wait_for_mtmount_inposition:
+            await self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_awaited_once()
+        assert counts == {"mthexapod_1": 2, "mthexapod_2": 2}
+        # Mount was still slewing when the correction completed; no re-check.
+        wait_for_mtmount_inposition.assert_awaited_once()
+
+    async def test_slew_no_aos_correction_no_hexapod_recheck(self) -> None:
+        await self.mtcs.enable()
+        await self.mtcs.assert_all_enabled()
+        self._set_closed_loop_state(xml.enums.MTAOS.ClosedLoopState.IDLE)
+
+        patch_hexapods, counts = self._count_hexapod_inposition()
+        with patch_hexapods:
+            await self.mtcs.slew_object(name="HD 185975", rot_type=RotType.Sky)
+
+        self.mtcs.rem.mtaos.cmd_issueCorrection.start.assert_not_awaited()
+        assert counts == {"mthexapod_1": 1, "mthexapod_2": 1}
 
     async def test_home_both_axes_success(self) -> None:
         """Test successful homing with M1M3 raised and MTMount enabled."""

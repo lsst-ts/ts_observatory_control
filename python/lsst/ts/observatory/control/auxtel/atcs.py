@@ -1775,6 +1775,7 @@ class ATCS(BaseTCS):
         timeout: float,
         wait_settle: bool,
         check: typing.Optional[typing.Any] = None,
+        in_position: dict[str, asyncio.Future[float]] | None = None,
     ) -> typing.List[str]:
         """Wait for both the ATMCS and ATDome to be in position.
 
@@ -1790,6 +1791,11 @@ class ATCS(BaseTCS):
             After slew completes, add an addional settle wait before returning.
         check : `types.SimpleNamespace` or `None`
             Override `self.check` for defining which resources are used.
+        in_position : `dict` [`str`, `asyncio.Future` [`float`]] or `None`
+            Futures keyed by component name (``atmcs``, ``atdome``). Each one
+            is resolved with the time (`time.monotonic`) its component got in
+            position. Components without an entry are waited for but not
+            recorded.
 
         Returns
         -------
@@ -1805,13 +1811,16 @@ class ATCS(BaseTCS):
         # Creates a copy of check so it can be freely modified to control what
         # needs to be verified at each stage of the process.
         _check = copy.copy(self.check) if check is None else copy.copy(check)
+        _in_position = dict() if in_position is None else in_position
 
         tasks = list()
 
         if _check.atmcs:
             tasks.append(
                 asyncio.create_task(
-                    self.wait_for_atmcs_inposition(timeout=timeout),
+                    self.wait_for_atmcs_inposition(
+                        timeout=timeout, in_position=_in_position.get("atmcs")
+                    ),
                     name="Telescope",
                 )
             )
@@ -1819,7 +1828,9 @@ class ATCS(BaseTCS):
         if _check.atdome:
             tasks.append(
                 asyncio.create_task(
-                    self.wait_for_atdome_inposition(timeout),
+                    self.wait_for_atdome_inposition(
+                        timeout, in_position=_in_position.get("atdome")
+                    ),
                     name="Dome",
                 )
             )
@@ -1844,13 +1855,20 @@ class ATCS(BaseTCS):
 
         return status
 
-    async def wait_for_atmcs_inposition(self, timeout: float) -> str:
+    async def wait_for_atmcs_inposition(
+        self,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
         """Wait for inPosition of atmcs to be ready.
 
         Parameters
         ----------
         timeout: `float`
             How long should it wait before timing out.
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the ATMCS got
+            in position (after the settle time).
 
         Returns
         -------
@@ -1862,14 +1880,20 @@ class ATCS(BaseTCS):
         asyncio.TimeoutError
             If does not get a status update in less then `timeout` seconds.
         """
-        return await self._handle_in_position(
+        in_position_result = await self._handle_in_position(
             in_position_event=self.rem.atmcs.evt_allAxesInPosition,
             timeout=timeout,
             settle_time=self.tel_settle_time,
             component_name="ATMCS",
         )
+        self._resolve_in_position(in_position)
+        return in_position_result
 
-    async def wait_for_atdome_inposition(self, timeout: float) -> str:
+    async def wait_for_atdome_inposition(
+        self,
+        timeout: float,
+        in_position: asyncio.Future[float] | None = None,
+    ) -> str:
         """Wait until the telescope is cleared by the dome.
 
         Instead of waiting until the dome finishes moving. This method will
@@ -1880,6 +1904,9 @@ class ATCS(BaseTCS):
         ----------
         timeout: `float`
             How long should it wait before timing out.
+        in_position : `asyncio.Future` [`float`] or `None`, optional
+            If given, resolved with the time (`time.monotonic`) the dome got
+            in position (or immediately if dome following is disabled).
 
         Returns
         -------
@@ -1902,6 +1929,7 @@ class ATCS(BaseTCS):
             )
             await asyncio.wait_for(self.dome_az_in_position.wait(), timeout=timeout)
         self.log.info("ATDome in position.")
+        self._resolve_in_position(in_position)
         return "ATDome in position."
 
     async def wait_for_atdome_shutter_inposition(self) -> str:
