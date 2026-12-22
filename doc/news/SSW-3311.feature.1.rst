@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, refactored how ``MTCS._slew`` handles the AOS corrections. Instead of calling ``MTCS.handle_aos_close_loop`` before the slew, it now starts the slew and schedules ``handle_aos_close_loop`` in the background, passing the new ``wait=True`` parameter and a dictionary of futures that track if/when the mount and each hexapod got in position.

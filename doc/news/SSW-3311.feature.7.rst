@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, added new ``MTCS.wait_for_hexapod_inposition`` method that encapsulates the wait for in position operation for both hexapods.
