@@ -1,0 +1,1 @@
+In ``base_tcs.py``, updated the signature of the ``BaseTCS.wait_for_inposition`` method to receive an optional dictionary mapping component name to futures. Implementations set the time each component gets in position in the dictionary.
