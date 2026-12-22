@@ -1,0 +1,1 @@
+In ``base_tcs.py``, added new ``BaseTCS._resolve_in_position`` method that sets the value of a future to the current (monotonic) time.

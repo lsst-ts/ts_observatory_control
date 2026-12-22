@@ -1,0 +1,1 @@
+In ``auxtel/atcs.py``, updated ``ATCS.wait_for_inposition`` to conform with the new interface and to handle the in position futures.
