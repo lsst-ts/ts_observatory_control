@@ -8,6 +8,15 @@ Version History
 
 .. towncrier release notes start
 
+v0.54.1 (2026-12-26)
+====================
+
+Other Changes and Additions
+---------------------------
+
+- Swapping M385L3 with M365L3 and M1050L4 with M1100L1 LEDs. (`RSO-1236 <https://rubinobs.atlassian.net//browse/RSO-1236>`_)
+
+
 v0.54.0 (2026-12-10)
 ====================
 
