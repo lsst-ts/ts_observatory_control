@@ -1,0 +1,1 @@
+Add optional ``wind_speed`` and ``wind_direction`` arguments to the ATCS dome shutter and high-level methods, to point the dome away from the wind while the shutter moves.
