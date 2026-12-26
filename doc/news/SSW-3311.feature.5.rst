@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, updated ``MTCS.wait_for_dome_inposition`` to receive a new ``in_position`` argument with a future whose value is set to the time the dome arrived in position.

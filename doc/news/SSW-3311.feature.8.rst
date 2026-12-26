@@ -1,0 +1,1 @@
+In ``maintel/mtcs.py``, refactored ``MTCS.wait_for_inposition`` to conform with the new interface and to set the value of the futures with the time the components got into position.
