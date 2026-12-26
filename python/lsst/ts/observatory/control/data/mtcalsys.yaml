@@ -482,11 +482,11 @@ cbp_none_ir_1nm:
 whitelight_u_24_daily:
   mtcamera_filter: u_24
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 3
   exposure_times:
     - 10.0
@@ -494,11 +494,11 @@ whitelight_u_24_daily:
 whitelight_u_24_test:
   mtcamera_filter: u_24
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 3
   use_flatfield_electrometer: true
   exposure_times:
@@ -609,14 +609,14 @@ whitelight_y_M940L3_daily:
   exposure_times:
     - 30.0
 
-whitelight_y_M1050L4_daily:
+whitelight_y_M1100L1_daily:
   mtcamera_filter: y_10
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   n_flat: 3
   exposure_times:
     - 30.0
@@ -624,11 +624,11 @@ whitelight_y_M1050L4_daily:
 whitelight_y_10_daily:
   mtcamera_filter: y_10
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   n_flat: 3
   exposure_times:
     - 30.0
@@ -649,11 +649,11 @@ whitelight_ph_5_daily:
 whitelight_u_24_dark:
   mtcamera_filter: u_24
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 20
   exposure_times:
     - 10.0
@@ -726,11 +726,11 @@ whitelight_z_20_dark:
 whitelight_y_10_dark:
   mtcamera_filter: y_10
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   n_flat: 20
   exposure_times:
     - 30.0
@@ -1008,11 +1008,11 @@ laser_fiberspec_3:
 
 whitelight_u_source:
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   use_camera: False
   exposure_times:
     - 30.0
@@ -1079,23 +1079,23 @@ whitelight_z_source:
 
 whitelight_y_source:
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   use_camera: False
   exposure_times:
     - 30.0
 
-whitelight_u_24_M385L3:
+whitelight_u_24_M365L3:
   mtcamera_filter: u_24
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 20
   exposure_times:
     - 10.0
@@ -1112,14 +1112,14 @@ whitelight_u_24_M455L4:
   exposure_times:
     - 30.0
 
-whitelight_g_6_M385L3:
+whitelight_g_6_M365L3:
   mtcamera_filter: g_6
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 20
   exposure_times:
     - 30.0
@@ -1328,26 +1328,26 @@ whitelight_y_10_M940L3:
   exposure_times:
     - 10.0
 
-whitelight_y_10_M1050L4:
+whitelight_y_10_M1100L1:
   mtcamera_filter: y_10
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   n_flat: 20
   exposure_times:
     - 30.0
 
-whitelight_u_24_M385L3_source:
+whitelight_u_24_M365L3_source:
   mtcamera_filter: u_24
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   use_camera: false
   n_flat: 1
   exposure_times:
@@ -1470,27 +1470,27 @@ whitelight_y_10_M940L3_source:
   exposure_times:
     - 10.0
 
-whitelight_y_10_M1050L4_source:
+whitelight_y_10_M1100L1_source:
   mtcamera_filter: y_10
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   use_camera: false
   n_flat: 1
   exposure_times:
     - 30.0
 
-whitelight_empty_M385L3:
+whitelight_empty_M365L3:
   mtcamera_filter: NONE
   led_name: 
-    - M385L3
+    - M365L3
   dac_value: 1.0
-  wavelength: 385.0
-  led_location: 174.18
-  led_focus: 9.42
+  wavelength: 365.0
+  led_location: 174.52
+  led_focus: 9.75
   n_flat: 20
   exposure_times:
     - 10.0
@@ -1591,14 +1591,14 @@ whitelight_empty_M940L3:
   exposure_times:
     - 10.0
 
-whitelight_empty_M1050L4:
+whitelight_empty_M1100L1:
   mtcamera_filter: NONE
   led_name:
-    - M1050L4
+    - M1100L1
   dac_value: 1.0
-  wavelength: 1050.0
-  led_location: 171.24
-  led_focus: 6.47
+  wavelength: 1100.0
+  led_location: 171.18
+  led_focus: 6.42
   n_flat: 20
   exposure_times:
     - 30.0
